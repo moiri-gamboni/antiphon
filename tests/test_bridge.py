@@ -2210,3 +2210,113 @@ def test_sub_agents_of_stopped_threads_are_not_read_every_pass(short_tmp, alread
             await rig.bridge.reconcile()
             assert len(rig.fake.received("thread/read")) == before
     run(body())
+
+
+def test_ensure_peer_does_not_spawn_for_an_unhosted_thread(short_tmp, monkeypatch):
+    from antiphon.bridge import PeerChild
+
+    async def body():
+        async with Rig(short_tmp) as rig:
+            await rig.start_thread()
+            thread = rig.bridge.state.threads.pop(THREAD_ID)
+            claude = FakeClaude(rig.sessions_dir, short_tmp / "socks")
+            original_spawn = PeerChild.spawn
+            spawned = []
+
+            async def spawn(child):
+                spawned.append(child)
+                await original_spawn(child)
+
+            monkeypatch.setattr(PeerChild, "spawn", spawn)
+            try:
+                await rig.bridge.ensure_peer(thread)
+                assert spawned == []
+            finally:
+                claude.close()
+    run(body())
+
+
+@pytest.mark.parametrize("activity", ["turn", "escalation", "deleted"])
+def test_auto_retirement_preserves_activity_arriving_during_unsubscribe(short_tmp, activity):
+    async def body():
+        async with Rig(short_tmp) as rig:
+            now = [0.0]
+            rig.bridge._clock = lambda: now[0]
+            await rig.start_thread(caller=CLAUDE)
+            await rig.bridge.reconcile()
+            entered, release = asyncio.Event(), asyncio.Event()
+
+            async def unsubscribe(params):
+                entered.set()
+                await release.wait()
+                return {"result": {}}
+
+            rig.fake.replies["thread/unsubscribe"] = unsubscribe
+            now[0] = 3601
+            reconcile = asyncio.create_task(rig.bridge.reconcile())
+            await entered.wait()
+            thread = rig.bridge.state.threads[THREAD_ID]
+            if activity == "turn":
+                await rig.bridge.on_turn_started(for_thread(APPROVAL.notifications("turn/started")[0]))
+            elif activity == "deleted":
+                await rig.bridge.on_thread_deleted(DELETED_NOTICE)
+            else:
+                denial = load_fixture("guardian-retry-high.jsonl").notifications("item/autoApprovalReview/completed")[0]
+                await rig.bridge.approvals.on_review_completed(for_thread(denial))
+            release.set()
+            await reconcile
+            if activity == "deleted":
+                assert THREAD_ID not in rig.bridge.state.threads
+            else:
+                assert rig.bridge.state.threads.get(THREAD_ID) is thread
+            assert "helper" not in rig.bridge.state.stopped
+    run(body())
+
+
+def test_auto_retirement_refreshes_cached_idle_status_before_retiring(short_tmp):
+    async def body():
+        async with Rig(short_tmp) as rig:
+            now = [0.0]
+            rig.bridge._clock = lambda: now[0]
+            await rig.start_thread(caller=CLAUDE)
+            await rig.bridge.reconcile()
+            rig.bridge.subscribed.clear()
+            resumed = copy.deepcopy(RESTART.result(6))
+            resumed["thread"]["status"] = {"type": "active", "activeFlags": []}
+            rig.fake.replies["thread/resume"] = {"result": resumed}
+            now[0] = 3601
+            await rig.bridge.reconcile()
+            assert THREAD_ID in rig.bridge.state.threads
+            assert rig.bridge.state.threads[THREAD_ID].status == "busy"
+    run(body())
+
+
+def test_spawner_return_resets_the_retirement_grace_period(short_tmp):
+    async def body():
+        async with Rig(short_tmp) as rig:
+            now = [0.0]
+            rig.bridge._clock = lambda: now[0]
+            claude = FakeClaude(rig.sessions_dir, short_tmp / "socks")
+            record_path = next(rig.sessions_dir.glob("*.json"))
+            record = record_path.read_text()
+            try:
+                await rig.start_thread()
+                thread = rig.bridge.state.threads[THREAD_ID]
+                thread.spawner = json.loads(record)["sessionId"]
+                record_path.unlink()
+                await rig.bridge.reconcile()
+                now[0] = 3500
+                record_path.write_text(record)
+                await rig.bridge.reconcile()
+                record_path.unlink()
+                now[0] = 4000
+                await rig.bridge.reconcile()
+                now[0] = 7500
+                await rig.bridge.reconcile()
+                assert THREAD_ID in rig.bridge.state.threads
+                now[0] = 7601
+                await rig.bridge.reconcile()
+                assert THREAD_ID not in rig.bridge.state.threads
+            finally:
+                claude.close()
+    run(body())

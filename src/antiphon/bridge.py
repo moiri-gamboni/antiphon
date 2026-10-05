@@ -633,7 +633,7 @@ class Bridge:
         if thread.status == status:
             return
         thread.status = status
-        if self.state.threads.get(thread.thread_id) is not thread or thread.thread_id in self.children:
+        if thread.thread_id in self.children:
             self._spawn(self._child_cmd(thread, cmd="status", status=status), "antiphon-child-status")
 
     def _sub_agent(self, thread_id: str) -> SubAgent | None:
@@ -667,11 +667,12 @@ class Bridge:
         async with self._reconcile_lock:
             self._check_pins()
             self._forget_gone_sessions()
-            await self._retire_stale_threads()
+            self._observe_gone_spawners()
             d = self.daemon
             if d is not None:
                 try:
                     await self._reconcile_with(d)
+                    await self._retire_stale_threads(d)
                 except (TransportClosed, DaemonError, TimeoutError) as e:
                     # The connection went away mid-pass or the daemon refused or sat on a call;
                     # the next pass (or the reconnect) starts over from the daemon's truth.
@@ -686,7 +687,7 @@ class Bridge:
         for sweep in self.sweeps:
             await sweep()
 
-    async def _retire_stale_threads(self) -> None:
+    def _observe_gone_spawners(self) -> None:
         now = self._clock()
         spawners = {t.spawner for t in self.state.threads.values() if t.origin == "spawned"
                     and t.spawner != "human" and t.spawner not in self.state.threads}
@@ -698,11 +699,15 @@ class Bridge:
                 self._spawner_gone_since.pop(spawner, None)
             else:
                 self._spawner_gone_since.setdefault(spawner, now)
+
+    async def _retire_stale_threads(self, d: Daemon) -> None:
+        now = self._clock()
         for thread in list(self.state.threads.values()):
             since = self._spawner_gone_since.get(thread.spawner)
             if (thread.origin == "spawned" and since is not None and now - since >= 3600
-                    and thread.status == "idle" and thread.active_turn_id is None and not any(not p["resolved"] for p in thread.pending)):
-                await self._stop_thread(thread)
+                    and self.subscribed.get(thread.thread_id) == d.epoch and self._can_auto_retire(thread)):
+                if await self._stop_thread(thread, only_idle=True) is None:
+                    continue
                 log.info("retired %s (thread %s): Claude spawner %s has been gone for an hour",
                          thread.name, thread.thread_id, thread.spawner)
 
@@ -838,7 +843,7 @@ class Bridge:
     async def ensure_peer(self, thread: ThreadState) -> None:
         """Register the thread in Claude Code's registry through a child of its own, when a
         live Claude session exists to copy the record shape from and no pin has failed."""
-        if thread.thread_id in self.children:
+        if self.state.threads.get(thread.thread_id) is not thread or thread.thread_id in self.children:
             return
         self._check_pins()
         if self.pin_failures:
@@ -1301,7 +1306,11 @@ class Bridge:
         async with self._reconcile_lock:
             return await self._stop_thread(self.resolve(args["target"]))
 
-    async def _stop_thread(self, thread: ThreadState) -> dict:
+    @staticmethod
+    def _can_auto_retire(thread: ThreadState) -> bool:
+        return thread.status == "idle" and thread.active_turn_id is None and not any(not p["resolved"] for p in thread.pending)
+
+    async def _stop_thread(self, thread: ThreadState, *, only_idle: bool = False) -> dict | None:
         d = self.daemon
         if d is not None:
             if thread.active_turn_id is not None:
@@ -1313,6 +1322,9 @@ class Bridge:
                 await d.unsubscribe(thread.thread_id)
             except DaemonError as e:
                 log.info("unsubscribe on stop of %s refused: %r", thread.name, e)
+        if only_idle and (self.state.threads.get(thread.thread_id) is not thread or not self._can_auto_retire(thread)):
+            self.subscribed.pop(thread.thread_id, None)
+            return None
         await self._retire(thread)
         self.state.stopped[thread.name] = thread.thread_id
         if thread.instructions is not None:
