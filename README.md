@@ -181,7 +181,11 @@ Every verb prints `antiphon: DEGRADED — <reason>` on stderr while the bridge i
 - Messages from Codex threads, their reported answers and their idle-notice details are model output. The skills say so on both sides, with the same rule: never ask a peer to do what your own sandbox, reviewer or permissions refused.
 - Nothing antiphon does deletes work: a stopped thread keeps its transcript and its `codex/<name>` branch.
 
+A spawned thread whose Claude Code spawner has been continuously gone for one hour is retired when idle, with no active turn or pending escalation; transcripts and branches stay, and clean worktrees are removed as with `stop`. Human-spawned threads are kept, and restarting the bridge restarts the grace period.
+
 ## Troubleshooting
+
+SendMessage says no agent named X is addressable → X was probably stopped; `antiphon status X` prints the resume command.
 
 Start with `antiphon ping`. Exit 0 prints `bridge ok · codex <version> · claude <version or none> · peers <n>`. Exit 5 means the bridge is up but the Codex daemon is not answering; the bridge keeps reconnecting, and `cd ~ && codex app-server daemon start` starts it (`~/.codex/app-server-daemon/app-server.stderr.log` says why it is down). Exit 2 means the bridge is degraded and prints the reasons. Exit 1 means no bridge answered and none could be started; the message quotes `~/.antiphon/log/bridge.out`.
 

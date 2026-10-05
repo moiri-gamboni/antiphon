@@ -2137,3 +2137,44 @@ def test_an_untracked_child_answers_an_inbound_message_with_a_dropped_receipt_an
                 claude.close()
 
     run(body())
+
+
+@pytest.mark.parametrize("case,elapsed,retired", [
+    ("idle", 3601, True), ("idle", 3599, False), ("busy", 3601, False),
+    ("active", 3601, False), ("pending", 3601, False), ("human", 7200, False),
+    ("hosted", 7200, False), ("live", 7200, False),
+])
+def test_retire_threads_after_their_claude_spawner_has_been_gone_an_hour(short_tmp, case, elapsed, retired):
+    async def body():
+        async with Rig(short_tmp) as rig:
+            now = [0.0]
+            rig.bridge._clock = lambda: now[0]
+            claude = FakeClaude(rig.sessions_dir, short_tmp / "socks") if case == "live" else None
+            try:
+                await rig.start_thread(caller=HUMAN if case == "human" else CLAUDE)
+                thread = rig.bridge.state.threads[THREAD_ID]
+                if case == "hosted":
+                    thread.spawner = THREAD_ID
+                if case == "live":
+                    thread.spawner = json.loads(next(rig.sessions_dir.glob("*.json")).read_text())["sessionId"]
+                await rig.bridge.reconcile()
+                if case == "busy":
+                    thread.status = "busy"
+                if case == "active":
+                    thread.active_turn_id = TURN_ID
+                if case == "pending":
+                    denial = load_fixture("guardian-retry-high.jsonl").notifications("item/autoApprovalReview/completed")[0]
+                    await rig.bridge.approvals.on_review_completed(for_thread(denial))
+                now[0] = elapsed
+                await rig.bridge.reconcile()
+                assert (THREAD_ID not in rig.bridge.state.threads) is retired
+                assert (rig.bridge.state.stopped.get("helper") == THREAD_ID) is retired
+                if retired:
+                    with pytest.raises(ipc.IpcError, match="antiphon resume"):
+                        await rig.bridge.dispatch("status", {"target": "helper"}, HUMAN)
+                    assert rig.fake.received("thread/unsubscribe")
+            finally:
+                if claude:
+                    claude.close()
+
+    run(body())

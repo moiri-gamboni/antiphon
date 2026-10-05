@@ -227,7 +227,9 @@ class Bridge:
     reconnect_backoff = (1.0, 30.0)
 
     def __init__(self, home, *, sessions_dir=None, codex_home=None, ensure_running=daemon_mod.ensure_running,
-                 process_table=None, launch_claude=launch_mod.launch, stop_claude=launch_mod.stop):
+                 process_table=None, launch_claude=launch_mod.launch, stop_claude=launch_mod.stop, clock=time.monotonic):
+        self._clock = clock
+        self._spawner_gone_since: dict[str, float] = {}
         self.home = Path(home)
         os.makedirs(self.home, 0o700, exist_ok=True)
         os.makedirs(self.home / "log", 0o700, exist_ok=True)
@@ -664,6 +666,7 @@ class Bridge:
         async with self._reconcile_lock:
             self._check_pins()
             self._forget_gone_sessions()
+            await self._retire_stale_threads()
             d = self.daemon
             if d is not None:
                 try:
@@ -681,6 +684,26 @@ class Bridge:
         # not: a blocked request's reminder must still fire during a daemon outage.
         for sweep in self.sweeps:
             await sweep()
+
+    async def _retire_stale_threads(self) -> None:
+        now = self._clock()
+        spawners = {t.spawner for t in self.state.threads.values() if t.origin == "spawned"
+                    and t.spawner != "human" and t.spawner not in self.state.threads}
+        for spawner in list(self._spawner_gone_since):
+            if spawner not in spawners:
+                del self._spawner_gone_since[spawner]
+        for spawner in spawners:
+            if registry.resolve_session(spawner, self.sessions_dir) is not None:
+                self._spawner_gone_since.pop(spawner, None)
+            else:
+                self._spawner_gone_since.setdefault(spawner, now)
+        for thread in list(self.state.threads.values()):
+            since = self._spawner_gone_since.get(thread.spawner)
+            if (thread.origin == "spawned" and since is not None and now - since >= 3600
+                    and thread.status == "idle" and thread.active_turn_id is None and not any(not p["resolved"] for p in thread.pending)):
+                await self._stop_thread(thread)
+                log.info("retired %s (thread %s): Claude spawner %s has been gone for an hour",
+                         thread.name, thread.thread_id, thread.spawner)
 
     async def _reconcile_with(self, d: Daemon) -> None:
         loaded = set(await d.loaded_list())
@@ -1272,30 +1295,32 @@ class Bridge:
         if session is not None:
             return await self._stop_session(session)
         async with self._reconcile_lock:
-            thread = self.resolve(args["target"])
-            d = self.daemon
-            if d is not None:
-                if thread.active_turn_id is not None:
-                    try:
-                        await d.turn_interrupt(thread.thread_id, thread.active_turn_id)
-                    except DaemonError as e:
-                        log.info("interrupt on stop of %s refused (turn probably over): %r", thread.name, e)
+            return await self._stop_thread(self.resolve(args["target"]))
+
+    async def _stop_thread(self, thread: ThreadState) -> dict:
+        d = self.daemon
+        if d is not None:
+            if thread.active_turn_id is not None:
                 try:
-                    await d.unsubscribe(thread.thread_id)
+                    await d.turn_interrupt(thread.thread_id, thread.active_turn_id)
                 except DaemonError as e:
-                    log.info("unsubscribe on stop of %s refused: %r", thread.name, e)
-            await self._retire(thread)
-            self.state.stopped[thread.name] = thread.thread_id
-            if thread.instructions is not None:
-                self.state.stopped_instructions[thread.thread_id] = thread.instructions
-            reply = {"name": thread.name, "thread_id": thread.thread_id}
-            if thread.worktree is not None:
-                reason = await asyncio.to_thread(self._remove_worktree, thread.worktree)
-                if reason is not None:
-                    reply["worktree_kept"] = thread.worktree
-                    reply["worktree_reason"] = reason
-            self.save()
-            return reply
+                    log.info("interrupt on stop of %s refused (turn probably over): %r", thread.name, e)
+            try:
+                await d.unsubscribe(thread.thread_id)
+            except DaemonError as e:
+                log.info("unsubscribe on stop of %s refused: %r", thread.name, e)
+        await self._retire(thread)
+        self.state.stopped[thread.name] = thread.thread_id
+        if thread.instructions is not None:
+            self.state.stopped_instructions[thread.thread_id] = thread.instructions
+        reply = {"name": thread.name, "thread_id": thread.thread_id}
+        if thread.worktree is not None:
+            reason = await asyncio.to_thread(self._remove_worktree, thread.worktree)
+            if reason is not None:
+                reply["worktree_kept"] = thread.worktree
+                reply["worktree_reason"] = reason
+        self.save()
+        return reply
 
     async def _stop_session(self, session: SessionState) -> dict:
         """End a Claude Code session antiphon started. Claude Code runs it, so this asks
