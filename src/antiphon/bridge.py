@@ -88,7 +88,7 @@ class PeerChild:
 
     `ready` and the `sent`/`send_failed` answers to `deliver` are resolved here in
     command order (the child handles commands one at a time); every other event goes
-    to `on_event(thread_id, event)`, plus `{"ev": "exited"}` once the child is gone.
+    to `on_event(child, event)`, plus `{"ev": "exited"}` once the child is gone.
     """
 
     def __init__(self, thread_id: str, log_path: Path, config_dir: Path, on_event):
@@ -167,7 +167,7 @@ class PeerChild:
                     # this very message may already be buffered, and it must find the sender waiting.
                     await asyncio.sleep(0)
                 else:
-                    await self.on_event(self.thread_id, event)
+                    await self.on_event(self, event)
         except Exception:
             # The reader stopped while the child may still be alive; a live child whose
             # stdout no one reads loses every later frame, so end it and let the bridge respawn.
@@ -181,7 +181,7 @@ class PeerChild:
             if self._ready is not None and not self._ready.done():
                 self._ready.set_exception(RuntimeError("peer child exited before it was ready"))
             await self.proc.wait()
-            await self.on_event(self.thread_id, {"ev": "exited", "rc": self.proc.returncode})
+            await self.on_event(self, {"ev": "exited", "rc": self.proc.returncode})
 
 
 def _status_of(thread: dict) -> str:
@@ -834,7 +834,8 @@ class Bridge:
         except (TimeoutError, RuntimeError, ConnectionError) as e:
             # The thread stays hosted without a peer identity; the next reconcile tries again.
             log.error("peer child for %s did not register: %r (see %s)", thread.name, e, child.log_path)
-            self.children.pop(thread.thread_id, None)
+            if self.children.get(thread.thread_id) is child:
+                self.children.pop(thread.thread_id)
             await child.close()
             return
         if self.state.threads.get(thread.thread_id) is not thread or self.children.get(thread.thread_id) is not child:
@@ -868,12 +869,13 @@ class Bridge:
             thread.child_pid = None
             await child.close()
 
-    async def _on_child_event(self, thread_id: str, event: dict) -> None:
+    async def _on_child_event(self, child: PeerChild, event: dict) -> None:
+        thread_id = child.thread_id
         handler = self.child_events.get(event["ev"])
         if handler is None:
             log.warning("peer child of %s sent an event this bridge does not know: %s", thread_id, event)
             return
-        await handler(thread_id, event)
+        await handler(child if event["ev"] == "exited" else thread_id, event)
 
     async def on_child_inbound(self, thread_id: str, event: dict) -> None:
         thread = self.state.threads.get(thread_id)
@@ -910,11 +912,13 @@ class Bridge:
         self._unknown_actions.add(action)
         log.warning("unknown frame (action %s) on the peer socket of %s: %s", action, thread_id, raw)
 
-    async def on_child_exited(self, thread_id: str, event: dict) -> None:
+    async def on_child_exited(self, child: PeerChild, event: dict) -> None:
         # A child the bridge closed itself was forgotten before the exit; anything
         # still listed here died on its own.
-        if self.children.pop(thread_id, None) is None:
+        thread_id = child.thread_id
+        if self.children.get(thread_id) is not child:
             return
+        self.children.pop(thread_id)
         thread = self.state.threads.get(thread_id)
         if thread is not None:
             log.warning("peer child of %s exited (rc %s); it is respawned on the next reconcile", thread.name, event.get("rc"))

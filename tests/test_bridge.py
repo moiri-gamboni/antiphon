@@ -2085,3 +2085,25 @@ def test_ensure_peer_closes_a_child_whose_thread_was_retired_while_it_registered
                 claude.close()
 
     run(body())
+
+
+def test_an_old_childs_exit_does_not_evict_a_newer_child_of_the_same_thread(short_tmp):
+    async def body():
+        async with Rig(short_tmp) as rig:
+            claude = FakeClaude(rig.sessions_dir, short_tmp / "socks")
+            try:
+                await rig.start_thread()
+                thread = rig.bridge.state.threads[THREAD_ID]
+                old = rig.bridge.children.pop(THREAD_ID)
+                await rig.bridge.ensure_peer(thread)
+                new = rig.bridge.children[THREAD_ID]
+                try:
+                    await old.close()
+                    assert rig.bridge.children.get(THREAD_ID) is new
+                    assert thread.child_pid == new.pid
+                finally:
+                    await new.close()
+            finally:
+                claude.close()
+
+    run(body())
