@@ -2009,3 +2009,79 @@ def test_ls_rows_carry_a_sub_agents_nickname_and_role(short_tmp):
 
     [_, row] = run(body())
     assert (row["name"], row["role"], row["parent"]) == ("Bernoulli", "reviewer", "orchestrator")
+
+
+def test_stop_during_a_reconcile_pass_leaves_no_peer_registered(short_tmp, monkeypatch):
+    from antiphon.bridge import PeerChild
+
+    async def body():
+        async with Rig(short_tmp) as rig:
+            claude = FakeClaude(rig.sessions_dir, short_tmp / "socks")
+            entered, release = asyncio.Event(), asyncio.Event()
+            original_close = PeerChild.close
+
+            async def close(child):
+                entered.set()
+                await release.wait()
+                await original_close(child)
+
+            try:
+                await rig.start_thread()
+                monkeypatch.setattr(PeerChild, "close", close)
+                stop = asyncio.create_task(rig.bridge.dispatch("stop", {"target": "helper"}, HUMAN))
+                await entered.wait()
+                reconcile = asyncio.create_task(rig.bridge.reconcile())
+                await asyncio.sleep(0.1)
+                release.set()
+                await asyncio.gather(stop, reconcile)
+                records = [json.loads(p.read_text()) for p in rig.sessions_dir.glob("*.json")]
+                peers = [r for r in records if r["name"] == "helper"]
+                for record in peers:
+                    os.kill(record["pid"], 15)
+                assert peers == []
+                assert rig.bridge.children == {}
+                await rig.bridge.dispatch("resume", {"target": "helper"}, HUMAN)
+                assert rig.bridge.state.threads[THREAD_ID].name == "helper"
+            finally:
+                release.set()
+                claude.close()
+
+    run(body())
+
+
+@pytest.mark.parametrize("deleted", [False, True])
+def test_ensure_peer_closes_a_child_whose_thread_was_retired_while_it_registered(short_tmp, monkeypatch, deleted):
+    from antiphon.bridge import PeerChild
+
+    async def body():
+        async with Rig(short_tmp) as rig:
+            await rig.start_thread()
+            thread = rig.bridge.state.threads[THREAD_ID]
+            claude = FakeClaude(rig.sessions_dir, short_tmp / "socks")
+            entered, release = asyncio.Event(), asyncio.Event()
+            original_register = PeerChild.register
+
+            async def register(child, **fields):
+                result = await original_register(child, **fields)
+                entered.set()
+                await release.wait()
+                return result
+
+            monkeypatch.setattr(PeerChild, "register", register)
+            try:
+                spawn = asyncio.create_task(rig.bridge.reconcile() if deleted else rig.bridge.ensure_peer(thread))
+                await entered.wait()
+                if deleted:
+                    await rig.bridge.on_thread_deleted(DELETED_NOTICE)
+                else:
+                    await rig.bridge._retire(thread)
+                release.set()
+                await spawn
+                assert THREAD_ID not in rig.bridge.children
+                assert thread.child_pid is None
+                assert not any(json.loads(p.read_text())["name"] == "helper" for p in rig.sessions_dir.glob("*.json"))
+            finally:
+                release.set()
+                claude.close()
+
+    run(body())

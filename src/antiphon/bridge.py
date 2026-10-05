@@ -630,7 +630,7 @@ class Bridge:
         if thread.status == status:
             return
         thread.status = status
-        if thread.thread_id in self.children:
+        if self.state.threads.get(thread.thread_id) is not thread or thread.thread_id in self.children:
             self._spawn(self._child_cmd(thread, cmd="status", status=status), "antiphon-child-status")
 
     def _sub_agent(self, thread_id: str) -> SubAgent | None:
@@ -801,8 +801,8 @@ class Bridge:
         self._update_degraded()
 
     async def _retire(self, thread: ThreadState) -> None:
-        await self._child_exited(thread)
         self.state.threads.pop(thread.thread_id, None)
+        await self._child_exited(thread)
         self.subscribed.pop(thread.thread_id, None)
         self._wake_waiters(thread.thread_id, "stopped", None)
 
@@ -835,6 +835,11 @@ class Bridge:
             # The thread stays hosted without a peer identity; the next reconcile tries again.
             log.error("peer child for %s did not register: %r (see %s)", thread.name, e, child.log_path)
             self.children.pop(thread.thread_id, None)
+            await child.close()
+            return
+        if self.state.threads.get(thread.thread_id) is not thread or self.children.get(thread.thread_id) is not child:
+            if self.children.get(thread.thread_id) is child:
+                self.children.pop(thread.thread_id)
             await child.close()
             return
         thread.child_pid = ready["pid"]
@@ -1250,30 +1255,31 @@ class Bridge:
         session = self.started_session(args["target"])
         if session is not None:
             return await self._stop_session(session)
-        thread = self.resolve(args["target"])
-        d = self.daemon
-        if d is not None:
-            if thread.active_turn_id is not None:
+        async with self._reconcile_lock:
+            thread = self.resolve(args["target"])
+            d = self.daemon
+            if d is not None:
+                if thread.active_turn_id is not None:
+                    try:
+                        await d.turn_interrupt(thread.thread_id, thread.active_turn_id)
+                    except DaemonError as e:
+                        log.info("interrupt on stop of %s refused (turn probably over): %r", thread.name, e)
                 try:
-                    await d.turn_interrupt(thread.thread_id, thread.active_turn_id)
+                    await d.unsubscribe(thread.thread_id)
                 except DaemonError as e:
-                    log.info("interrupt on stop of %s refused (turn probably over): %r", thread.name, e)
-            try:
-                await d.unsubscribe(thread.thread_id)
-            except DaemonError as e:
-                log.info("unsubscribe on stop of %s refused: %r", thread.name, e)
-        await self._retire(thread)
-        self.state.stopped[thread.name] = thread.thread_id
-        if thread.instructions is not None:
-            self.state.stopped_instructions[thread.thread_id] = thread.instructions
-        reply = {"name": thread.name, "thread_id": thread.thread_id}
-        if thread.worktree is not None:
-            reason = await asyncio.to_thread(self._remove_worktree, thread.worktree)
-            if reason is not None:
-                reply["worktree_kept"] = thread.worktree
-                reply["worktree_reason"] = reason
-        self.save()
-        return reply
+                    log.info("unsubscribe on stop of %s refused: %r", thread.name, e)
+            await self._retire(thread)
+            self.state.stopped[thread.name] = thread.thread_id
+            if thread.instructions is not None:
+                self.state.stopped_instructions[thread.thread_id] = thread.instructions
+            reply = {"name": thread.name, "thread_id": thread.thread_id}
+            if thread.worktree is not None:
+                reason = await asyncio.to_thread(self._remove_worktree, thread.worktree)
+                if reason is not None:
+                    reply["worktree_kept"] = thread.worktree
+                    reply["worktree_reason"] = reason
+            self.save()
+            return reply
 
     async def _stop_session(self, session: SessionState) -> dict:
         """End a Claude Code session antiphon started. Claude Code runs it, so this asks
