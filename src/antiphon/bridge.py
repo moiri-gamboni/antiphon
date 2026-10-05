@@ -250,6 +250,7 @@ class Bridge:
         self.daemon: Daemon | None = None
         self.connected_once = False
         self.children: dict[str, PeerChild] = {}
+        self._retired_sub_agents: set[str] = set()
         self.subscribed: dict[str, int] = {}  # thread id -> the epoch it was resumed on
         self.pin_failures: list[str] = []
         self.codex_failures: dict[str, str] = {}
@@ -712,7 +713,7 @@ class Bridge:
                 await self._refresh_adopted(d, thread, loaded)
         # A stopped thread stays loaded on the daemon until its own idle timer; it is known,
         # just not hosted, and must not be adopted back until the user resumes it.
-        known = set(self.state.threads) | set(self.state.stopped.values()) | {s for t in self.state.threads.values() for s in t.sub_agents}
+        known = set(self.state.threads) | set(self.state.stopped.values()) | self._retired_sub_agents | {s for t in self.state.threads.values() for s in t.sub_agents}
         unknown = [tid for tid in loaded if tid not in known]
         if unknown:
             await self._adopt(d, unknown)
@@ -802,6 +803,8 @@ class Bridge:
                     thread_id=thread["id"], nickname=thread.get("agentNickname"), role=thread.get("agentRole"),
                     status=_status_of(thread),
                 )
+            elif parent_id in self.state.stopped.values():
+                self._retired_sub_agents.add(thread["id"])
             else:
                 log.info("ignoring sub-agent %s of unknown thread %s", thread["id"], parent_id)
 
@@ -824,6 +827,7 @@ class Bridge:
         self._update_degraded()
 
     async def _retire(self, thread: ThreadState) -> None:
+        self._retired_sub_agents.update(thread.sub_agents)
         self.state.threads.pop(thread.thread_id, None)
         await self._child_exited(thread)
         self.subscribed.pop(thread.thread_id, None)
@@ -845,7 +849,7 @@ class Bridge:
             log.info("thread %s: waiting for a Claude Code session to copy the peer record shape from", thread.name)
             return
         record = records[0]
-        child = PeerChild(thread.thread_id, self.home / "log" / f"peer-{thread.thread_id[:8]}.log",
+        child = PeerChild(thread.thread_id, self.home / "log" / f"peer-{thread.thread_id}.log",
                           self.sessions_dir.parent, self._on_child_event)
         await child.spawn()
         self.children[thread.thread_id] = child

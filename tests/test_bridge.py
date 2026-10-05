@@ -2178,3 +2178,35 @@ def test_retire_threads_after_their_claude_spawner_has_been_gone_an_hour(short_t
                     claude.close()
 
     run(body())
+
+
+def test_peer_logs_use_the_full_thread_id(short_tmp):
+    async def body():
+        async with Rig(short_tmp) as rig:
+            claude = FakeClaude(rig.sessions_dir, short_tmp / "socks")
+            try:
+                await rig.start_thread()
+                assert (rig.home / "log" / f"peer-{THREAD_ID}.log").exists()
+            finally:
+                claude.close()
+    run(body())
+
+
+@pytest.mark.parametrize("already_known", [False, True])
+def test_sub_agents_of_stopped_threads_are_not_read_every_pass(short_tmp, already_known):
+    from antiphon.state import SubAgent
+
+    async def body():
+        async with Rig(short_tmp) as rig:
+            await rig.start_thread()
+            child = {**SUB_AGENT_THREAD, "parentThreadId": THREAD_ID}
+            rig.fake.replies["thread/read"] = {"result": {"thread": child}}
+            if already_known:
+                rig.bridge.state.threads[THREAD_ID].sub_agents[SUB_AGENT_ID] = SubAgent(thread_id=SUB_AGENT_ID, nickname=SUB_AGENT_THREAD.get("agentNickname"), role=SUB_AGENT_THREAD.get("agentRole"), status="idle")
+            await rig.bridge.dispatch("stop", {"target": "helper"}, HUMAN)
+            rig.fake.replies["thread/loaded/list"] = {"result": {"data": [THREAD_ID, SUB_AGENT_ID], "nextCursor": None}}
+            await rig.bridge.reconcile()
+            before = len(rig.fake.received("thread/read"))
+            await rig.bridge.reconcile()
+            assert len(rig.fake.received("thread/read")) == before
+    run(body())
