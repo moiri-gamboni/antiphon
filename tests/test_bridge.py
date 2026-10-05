@@ -2107,3 +2107,33 @@ def test_an_old_childs_exit_does_not_evict_a_newer_child_of_the_same_thread(shor
                 claude.close()
 
     run(body())
+
+
+@pytest.mark.parametrize("hosted", [False, True])
+def test_an_untracked_child_answers_an_inbound_message_with_a_dropped_receipt_and_exits(short_tmp, hosted, caplog):
+    async def body():
+        async with Rig(short_tmp) as rig:
+            claude = FakeClaude(rig.sessions_dir, short_tmp / "socks")
+            child = None
+            try:
+                await rig.start_thread()
+                child = rig.bridge.children[THREAD_ID]
+                if hosted:
+                    rig.bridge.children.pop(THREAD_ID)
+                else:
+                    rig.bridge.state.threads.pop(THREAD_ID)
+                frame = captured_frames("peer-frames.jsonl", "frame")[0]
+                record = json.loads((rig.sessions_dir / f"{child.pid}.json").read_text())
+                before = len(rig.fake.received("turn/start"))
+                await asyncio.to_thread(claude.replay, frame, record["messagingSocketPath"])
+                await until(lambda: bool(claude.frames) and child.proc.returncode is not None)
+                assert claude.frames[-1]["status"] == "dropped"
+                assert claude.frames[-1]["orig_msg_id"] == frame["msg_id"]
+                assert len(rig.fake.received("turn/start")) == before
+                assert str(child.pid) in caplog.text
+            finally:
+                if child is not None:
+                    await child.close()
+                claude.close()
+
+    run(body())

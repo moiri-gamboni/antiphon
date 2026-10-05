@@ -871,15 +871,27 @@ class Bridge:
 
     async def _on_child_event(self, child: PeerChild, event: dict) -> None:
         thread_id = child.thread_id
+        if event["ev"] != "exited" and self.children.get(thread_id) is not child:
+            self._spawn(self._refuse_orphan(child, event), "antiphon-orphan")
+            return
         handler = self.child_events.get(event["ev"])
         if handler is None:
             log.warning("peer child of %s sent an event this bridge does not know: %s", thread_id, event)
             return
-        await handler(child if event["ev"] == "exited" else thread_id, event)
+        await handler(child if event["ev"] in ("exited", "inbound") else thread_id, event)
 
-    async def on_child_inbound(self, thread_id: str, event: dict) -> None:
-        thread = self.state.threads.get(thread_id)
+    async def _refuse_orphan(self, child: PeerChild, event: dict) -> None:
+        log.warning("orphan peer child for %s (pid %s); refusing event %s and closing", child.thread_id, child.pid, event["ev"])
+        try:
+            if event["ev"] == "inbound":
+                await child.send(cmd="deliver_failed", msg_id=event["msg_id"], reason="recipient_exited")
+        finally:
+            await child.close()
+
+    async def on_child_inbound(self, child: PeerChild, event: dict) -> None:
+        thread = self.state.threads.get(child.thread_id)
         if thread is None:
+            self._spawn(self._refuse_orphan(child, event), "antiphon-orphan")
             return
         # Delivering may wait on the daemon; the child's reader must not.
         self._spawn(self._relay_inbound(thread, event), "antiphon-relay-inbound")
