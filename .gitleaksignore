@@ -1,0 +1,3 @@
+# tests/test_ws.py: a WebSocket handshake nonce in a test, not a credential
+050295c22614e30f5b796bb4dc62974714527255:tests/test_ws.py:generic-api-key:24
+050295c22614e30f5b796bb4dc62974714527255:tests/test_ws.py:generic-api-key:28
