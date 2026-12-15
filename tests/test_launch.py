@@ -22,8 +22,9 @@ from antiphon.bridge import Bridge
 from antiphon.callers import Caller
 from antiphon.claude import launch, registry
 from antiphon.ipc import IpcError
+from antiphon.rawlog import RawLog
 from antiphon.state import ThreadState
-from fake_claude import FakeClaude, Listener, captured_events, send_frame
+from fake_claude import FIXTURES, FakeClaude, Listener, captured_events, send_frame
 from fake_daemon import FakeDaemon, load_fixture
 
 REPO = Path(__file__).parent.parent
@@ -201,7 +202,24 @@ def test_the_forward_hook_is_installed_into_the_started_session_alone():
     assert handler["type"] == "command"
     assert handler["timeout"] == launch.HOOK_TIMEOUT
     # The hook is told how long it has, so its answer is printed before Claude Code gives up.
-    assert handler["command"] == f"/repo/hooks/forward.sh {launch.HOOK_TIMEOUT - launch.ASK_MARGIN}"
+    assert handler["command"] == f"/repo/hooks/forward.sh {launch.HOOK_TIMEOUT - launch.ASK_MARGIN} PreToolUse"
+    # A hook killed before it answers must hold the call, not wave it through.
+    assert handler["onFailure"] == "block"
+
+
+def test_gating_prompts_installs_the_hook_on_claude_codes_own_permission_requests():
+    argv = launch.claude_argv(spec(hook="/repo/hooks/forward.sh", gate="Bash", gate_prompts=True))
+    hooks = json.loads(argv[argv.index("--settings") + 1])["hooks"]
+    [group] = hooks.pop("PermissionRequest")
+    assert hooks == {}
+    assert group["matcher"] == "Bash"
+    assert group["hooks"][0]["command"].endswith(" PermissionRequest")
+
+
+def test_the_effort_is_passed_to_the_session():
+    argv = launch.claude_argv(spec(effort="high"))
+    assert argv[argv.index("--effort") + 1] == "high"
+    assert "--effort" not in launch.claude_argv(spec())
 
 
 def test_without_a_gate_the_hook_applies_to_every_tool():
@@ -415,6 +433,33 @@ def test_stop_ends_the_session_through_claude_and_forgets_it(short_tmp):
     assert sessions == {}
 
 
+def test_a_session_claude_refuses_to_stop_stays_known_while_it_runs(short_tmp):
+    def refuses(job_id, rawlog):
+        raise launch.StopFailed("claude stop exited 1: no such job")
+
+    async def body():
+        async with Rig(short_tmp) as rig:
+            await rig.start_claude()
+            rig.bridge._stop_claude = refuses
+            with pytest.raises(IpcError) as refused:
+                await rig.bridge.dispatch("stop", {"target": "helper"}, rig.caller)
+            kept = len(rig.bridge.state.sessions)
+            rig.launcher.sessions[0].close()  # gone already: nothing is left to stop
+            rig.launcher.sessions.clear()
+            await rig.bridge.dispatch("stop", {"target": "helper"}, rig.caller)
+            return refused.value, kept, len(rig.bridge.state.sessions)
+
+    error, kept, after = run(body())
+    assert error.kind == "precondition" and "still running" in error.message
+    assert (kept, after) == (1, 0)
+
+
+def test_a_failing_claude_stop_is_an_error(tmp_path, monkeypatch):
+    monkeypatch.setattr(launch, "CLAUDE", "false")
+    with pytest.raises(launch.StopFailed, match="exited 1"):
+        launch.stop("1ec2f3d4", RawLog(tmp_path / "raw.jsonl"))
+
+
 def test_a_session_started_by_another_thread_may_not_be_stopped(short_tmp):
     async def body():
         async with Rig(short_tmp) as rig:
@@ -500,8 +545,8 @@ def hook_input(session_id: str, command: str = "rm -rf /tmp/scratch") -> str:
     })
 
 
-def run_forward_hook(home: Path, payload: str, budget: str = "5") -> subprocess.CompletedProcess:
-    return subprocess.run([str(FORWARD_HOOK), budget], input=payload, capture_output=True, text=True,
+def run_forward_hook(home: Path, payload: str, budget: str = "5", event: str = "PreToolUse") -> subprocess.CompletedProcess:
+    return subprocess.run([str(FORWARD_HOOK), budget, event], input=payload, capture_output=True, text=True,
                           env={**os.environ, "ANTIPHON_HOME": str(home)})
 
 
@@ -567,6 +612,30 @@ def test_the_hook_returns_the_spawners_denial_with_its_reason(short_tmp):
     out = decision_of(run(body()))
     assert out["permissionDecision"] == "deny"
     assert out["permissionDecisionReason"] == "that path is not yours"
+
+
+def test_a_permission_request_is_answered_in_that_events_own_shape(short_tmp):
+    payload = json.loads((FIXTURES / "claude-permission-request.jsonl").read_text())
+
+    async def body():
+        async with Rig(short_tmp) as rig:
+            started = await rig.start_claude()
+            payload["session_id"] = started["session_id"]
+            pending = rig.bridge.state.sessions[started["session_id"]]
+            answers = []
+            for op, extra in (("approve", {}), ("deny", {"why": "not there"})):
+                hooking = asyncio.create_task(asyncio.to_thread(
+                    run_forward_hook, rig.home, json.dumps(payload), "5", "PermissionRequest"))
+                await until(lambda: rig.bridge.approvals.labels(pending))
+                token = rig.bridge.approvals.labels(pending)[0].split()[1]
+                await rig.bridge.dispatch(op, {"token": token, **extra}, rig.caller)
+                answers.append(decision_of(await asyncio.wait_for(hooking, 10)))
+            return answers
+
+    assert run(body()) == [
+        {"hookEventName": "PermissionRequest", "decision": {"behavior": "allow"}},
+        {"hookEventName": "PermissionRequest", "decision": {"behavior": "deny", "message": "not there"}},
+    ]
 
 
 def test_an_unanswered_call_is_denied_when_the_budget_runs_out(short_tmp):

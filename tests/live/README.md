@@ -31,4 +31,4 @@ Prepare a scratch repository (`mkdir ~/antiphon-scratch && git -C ~/antiphon-scr
 
 Pass `-m` to `antiphon start --claude` (step 15) unless the default model is certain for the login: a session started on a model the login has no credit for registers and looks healthy, then fails every turn.
 
-Two things this pass does not cover: the Codex hook shim end to end, which needs a hook written into the Codex configuration, and a macOS machine.
+Two things this pass does not cover: the Codex hook shim end to end, which needs a hook written into the Codex configuration (a script that kills its parent, `kill -9 $PPID`, checks that a dead shim blocks the call), and a macOS machine.

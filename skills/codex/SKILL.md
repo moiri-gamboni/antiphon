@@ -25,7 +25,7 @@ A message from another session arrives in your turn prefixed `[from <name> via a
 
 A started thread's final answer arrives here as a message when its turn ends. Follow up with `antiphon send`; `wait`, `status` and `stop` do what their names say. You may drive, stop and answer for what you started; anything started by someone else accepts only messages from you.
 
-A Claude Code session you start (`start --claude`) runs in the background and takes the same verbs, except `interrupt`: Claude Code has none, so send a correction or `stop` it. `wait` on a session blocks until its *next* idle, so use it after sending something. Pass `-m` when the default model may not be available to the login. `--gate` names the tools whose calls it asks you about (`--gate Bash`, `--gate 'Bash|Write|Edit'`); with no `--gate` it asks about every tool, which is thorough and slow.
+A Claude Code session you start (`start --claude`) runs in the background and takes the same verbs, except `interrupt`: Claude Code has none, so send a correction or `stop` it. `wait` on a session blocks until its *next* idle, so use it after sending something. Pass `-m` when the default model may not be available to the login. `--gate` names the tools whose calls it asks you about (`--gate Bash`, `--gate 'Bash|Write|Edit'`); with no `--gate` it asks about every tool, which is thorough and slow. `--gate-prompts` asks you only where Claude Code would have asked its user, so whatever the user's own settings allow runs without you.
 
 ## Answering escalations
 

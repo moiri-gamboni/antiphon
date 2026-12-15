@@ -103,12 +103,12 @@ The thread that started a session may drive, stop and answer for it; any other c
 
 `start --claude` installs `hooks/claude-permission-forward.sh` into that session alone (through `claude --settings`) as a PreToolUse hook. Before each tool call it matches, the call is held and put to the thread that started the session, as a `Permission needed: ...` message with a token; `antiphon approve <token>` lets the call run, and `antiphon deny <token> -- <why>` blocks it with your reason as the hook's message. An unanswered call is denied just before Claude Code's 600 s hook timeout.
 
-Claude Code has no permission-request event, so the hook runs before *every* call of the tools it matches, not only the ones that would have prompted. `--gate Bash` narrows it to the shell tool, and `--gate 'Bash|Write|Edit'` takes the matcher syntax of any Claude Code hook; with no `--gate` every tool call is forwarded, which is thorough and slow. `SendMessage`, `ListAgents` and `ToolSearch` are never held, whatever the gate: the session needs all three to answer you.
+The hook runs before *every* call of the tools it matches, not only the ones that would have prompted. `--gate Bash` narrows it to the shell tool, and `--gate 'Bash|Write|Edit'` takes the matcher syntax of any Claude Code hook; with no `--gate` every tool call is forwarded, which is thorough and slow. `--gate-prompts` installs it as a PermissionRequest hook instead: only the calls Claude Code would stop to ask its user about are forwarded. What your permission rules or mode let through then runs without the thread being asked, and in auto mode that is nearly everything. `SendMessage`, `ListAgents` and `ToolSearch` are never held, whatever the gate: the session needs all three to answer you.
 
 Limits:
 
 - A session started from a shell rather than a Codex thread has no spawner to ask: its held calls show in `antiphon ls`, and must be answered from a shell before the timeout.
-- If nothing can be asked (no bridge, a session antiphon did not start, input the hook cannot read), the call is denied with the reason.
+- If nothing can be asked (no bridge, a session antiphon did not start, input the hook cannot read), the call is denied with the reason. A hook that dies before it answers blocks the call too.
 - The hook applies to that session only and leaves `$CLAUDE_CONFIG_DIR/settings.json` alone. A session resumed later by hand (`claude --resume`) does not carry it.
 - A session antiphon started reports to a Codex thread or to nobody; it cannot report to another Claude Code session.
 
@@ -134,7 +134,7 @@ This adds an entry to `~/.codex/hooks.json` (created if absent; other entries ar
 
 Pick the event that matches the Claude Code event the script was written for: `--event PreToolUse` (the default) runs before every tool call; `--event PermissionRequest` runs only when a call needs approval, before Codex's automatic reviewer, and its decision settles the escalation; `--event PostToolUse` runs after the call, where `decision: block` replaces the tool result with the reason. `--matcher` takes a tool name, a `|`-separated list or a regex, as in Claude Code; Codex names its shell tool `Bash` too.
 
-When the script answers `ask`, the tool call is held and the thread's spawner gets a `Permission needed: the Claude hook <script> in "<name>" ...` message with a token, answered with `antiphon approve` or `antiphon deny` as above. A thread a human started has no spawner, so the `ask` shows in `antiphon ls` for a shell to answer. Codex kills a hook at its timeout (600 s unless `hook install --timeout` sets another), so an unanswered `ask` ends as a deny naming the token; a timeout under about six seconds leaves no time to forward an `ask` at all, and such an `ask` is denied at once. If nothing can be asked (no bridge, a thread antiphon does not host), the call is denied with the script's reason.
+When the script answers `ask`, the tool call is held and the thread's spawner gets a `Permission needed: the Claude hook <script> in "<name>" ...` message with a token, answered with `antiphon approve` or `antiphon deny` as above. A thread a human started has no spawner, so the `ask` shows in `antiphon ls` for a shell to answer. Codex kills a hook at its timeout (600 s unless `hook install --timeout` sets another), so an unanswered `ask` ends as a deny naming the token; a timeout under about six seconds leaves no time to forward an `ask` at all, and such an `ask` is denied at once. If nothing can be asked (no bridge, a thread antiphon does not host), the call is denied with the script's reason. A shim killed before it answers blocks the call as well; an entry installed before antiphon set that (`onFailure` in `hooks.json`) gets it from running `hook install` again.
 
 What the script sees and what reaches Codex:
 
@@ -156,8 +156,8 @@ Options go before the `--` separator; everything after it is the prompt or messa
 |---|---|
 | `ping` | Reports whether the bridge is up and what it talks to: `bridge ok · codex <version> · claude <version> · peers <n>` |
 | `start [-- PROMPT]` | Starts a Codex thread in the current directory (or `-C DIR`), idle until sent to unless a prompt follows `--`. `--read-only`, `--worktree`, `--review-by-parent`, `--no-report` and `--wait` are described above; `--instructions FILE` adds the file's text, minus any leading YAML frontmatter, to the thread's developer instructions, so a Claude Code agent definition can brief it as is (with `--claude`, to the session's system prompt) |
-| `start --claude [-- PROMPT]` | Starts a background Claude Code session instead, and waits up to 10 s for it to register as a peer; `--gate` picks the tools whose calls it asks about |
-| `send TARGET -- TEXT` | Steers the target's running turn, or starts a turn if it is idle. To a Claude Code session, or from a Codex thread to a thread it did not start, it sends a labelled cross-session message instead, which `--wait` cannot wait on |
+| `start --claude [-- PROMPT]` | Starts a background Claude Code session instead, and waits up to 10 s for it to register as a peer; `--gate` picks the tools whose calls it asks about, `--gate-prompts` limits that to the calls that would prompt. `-m` and `--effort` apply here too |
+| `send TARGET -- TEXT` | Steers the target's running turn, or starts a turn if it is idle. To a Claude Code session, or from a Codex thread to a thread it did not start, it sends a labelled cross-session message instead, which `--wait` cannot wait on. `--queue` leaves the message until a busy thread's turn has ended |
 | `wait TARGET` | Waits for the thread's turn to end (default 600 s) and prints its final answer, or `<status>: <error>`. From a Codex thread, also waits for the next idle notice of a Claude Code session antiphon started |
 | `interrupt TARGET` | Ends the thread's current turn; prints `nothing to interrupt` when idle. Claude Code sessions have no interrupt |
 | `status [TARGET]` | A thread's state (status, active turn, last outcome, pending escalations, sub-agents, worktree), a started session's (directory, spawner, job id, pending escalations), or with no target the bridge's |
@@ -212,6 +212,7 @@ Known failures:
 - `approve` exits 2 with `arrived on a Codex connection that dropped`: the daemon has not re-sent the request on the new connection yet; run the command again in a moment. If the token has gone instead, the thread stopped waiting on the approval and the spawner was told so.
 - `start --claude` exits 2 with `did not register as a peer`: the session started but wrote no registry record within 10 s. The message quotes the command and what `claude` printed; `claude agents --json` lists it if it is running, and `claude stop <id>` ends it. A `claude` that is not logged in, or a `--session-id` already in use, fails here.
 - A started session's tool calls are never forwarded: `antiphon status <name>` shows no `hook` entries and `hooks.jsonl` has nothing from the session. Either `start --claude` could not find `hooks/claude-permission-forward.sh` (it warns on stderr, and the session then decides its own permissions), or the session's PATH has no `python3`.
+- `start --claude` exits 2 with `Workspace not trusted`: Claude Code starts background sessions only in directories you have trusted. Run `claude` in that directory once and accept the prompt.
 - The service's bridge exits at once with `a bridge already answers`: a bridge the CLI started is running. Stop it and restart the service; `install.sh` does this itself when it enables the service.
 
 ## Development

@@ -1141,7 +1141,7 @@ class Bridge:
         spec = launch_mod.Spec(
             name=registry.unique_name(wanted, self.taken_names()), cwd=cwd,
             model=args.get("model"), hook=launch_mod.forward_hook(), gate=args.get("gate"), prompt=args.get("prompt"),
-            instructions=args.get("instructions"),
+            instructions=args.get("instructions"), effort=args.get("effort"), gate_prompts=args.get("gate_prompts", False),
         )
         try:
             launched = await self._launch_claude(spec, self.rawlog)
@@ -1344,7 +1344,11 @@ class Bridge:
         if session.job_id is None:
             raise IpcError("precondition", f"{session.name} has no background job recorded; find it with "
                                            "`claude agents` and end it with `claude stop <id>`")
-        await asyncio.to_thread(self._stop_claude, session.job_id, self.rawlog)
+        try:
+            await asyncio.to_thread(self._stop_claude, session.job_id, self.rawlog)
+        except launch_mod.StopFailed as e:
+            if registry.resolve_session(session.session_id, self.sessions_dir) is not None:
+                raise IpcError("precondition", f"{session.name} is still running: {e}") from e
         del self.state.sessions[session.session_id]
         self.save()
         log.info("stopped the Claude Code session %s (job %s)", session.name, session.job_id)

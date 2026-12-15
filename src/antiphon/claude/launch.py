@@ -48,6 +48,10 @@ class LaunchFailed(Exception):
     """The `claude` command refused to start a session."""
 
 
+class StopFailed(Exception):
+    """The `claude` command refused to end a session."""
+
+
 @dataclass(frozen=True)
 class Spec:
     name: str
@@ -57,6 +61,8 @@ class Spec:
     gate: str | None  # the tool names the hook applies to; None means every tool
     prompt: str | None = None
     instructions: str | None = None  # appended to the session's system prompt (`start --instructions`)
+    effort: str | None = None
+    gate_prompts: bool = False  # ask only about the calls Claude Code would stop to ask a user about
 
 
 @dataclass(frozen=True)
@@ -77,13 +83,19 @@ def forward_hook() -> str | None:
     return None
 
 
-def hook_settings(hook: str, gate: str | None) -> str:
-    """The `--settings` document that installs the forward hook in this session alone."""
-    command = f"{shlex.quote(hook)} {HOOK_TIMEOUT - ASK_MARGIN}"
-    group: dict = {"hooks": [{"type": "command", "command": command, "timeout": HOOK_TIMEOUT}]}
+def hook_settings(hook: str, gate: str | None, gate_prompts: bool = False) -> str:
+    """The `--settings` document that installs the forward hook in this session alone.
+
+    `PreToolUse` runs before every call; `PermissionRequest` only when Claude Code is about
+    to ask its user, which no call reaches that the session's permission mode or rules
+    already let through. `onFailure` covers a hook that dies before it can print its answer:
+    without it Claude Code lets that call run (observed live on 2.1.347)."""
+    event = "PermissionRequest" if gate_prompts else "PreToolUse"
+    command = f"{shlex.quote(hook)} {HOOK_TIMEOUT - ASK_MARGIN} {event}"
+    group: dict = {"hooks": [{"type": "command", "command": command, "timeout": HOOK_TIMEOUT, "onFailure": "block"}]}
     if gate:
         group = {"matcher": gate, **group}
-    return json.dumps({"hooks": {"PreToolUse": [group]}})
+    return json.dumps({"hooks": {event: [group]}})
 
 
 def claude_argv(spec: Spec) -> list[str]:
@@ -91,8 +103,10 @@ def claude_argv(spec: Spec) -> list[str]:
     argv = [CLAUDE, "--bg", "--name", spec.name]
     if spec.model:
         argv += ["--model", spec.model]
+    if spec.effort:
+        argv += ["--effort", spec.effort]
     if spec.hook:
-        argv += ["--settings", hook_settings(spec.hook, spec.gate)]
+        argv += ["--settings", hook_settings(spec.hook, spec.gate, spec.gate_prompts)]
     if spec.instructions:
         # `claude --bg` hands its arguments to the session process unchanged, so the
         # session's own system prompt carries the text (observed live on 2.1.281).
@@ -125,6 +139,8 @@ def stop(job_id: str, rawlog: RawLog) -> None:
     rawlog.log("out", "claude", {"argv": argv})
     done = subprocess.run(argv, capture_output=True, text=True, check=False)
     rawlog.log("in", "claude", {"rc": done.returncode, "stdout": done.stdout, "stderr": done.stderr})
+    if done.returncode != 0:
+        raise StopFailed(f"{shlex.join(argv)} exited {done.returncode}: {done.stderr.strip() or done.stdout.strip()}")
 
 
 def attach_argv(job_id: str) -> list[str]:

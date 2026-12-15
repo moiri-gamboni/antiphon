@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# Claude Code PreToolUse hook: the session's permission decisions are made by whoever
+# Claude Code PreToolUse or PermissionRequest hook: the session's permission decisions are made by whoever
 # started it. Installed by `antiphon start --claude` into that session alone, through
 # --settings, so no other session on the machine runs it.
 #
-#   claude-permission-forward.sh [seconds]
+#   claude-permission-forward.sh [seconds] [PreToolUse|PermissionRequest]
 #
-# Claude Code has no permission-request event, so this runs before each call of the tools
-# it is installed for (all of them, or the --gate matcher). It hands the call to the
-# bridge, which puts it to the session's spawner as a message with a token and blocks
+# As PreToolUse it runs before each call of the tools it is installed for (all of them, or
+# the --gate matcher). As PermissionRequest (--gate-prompts) it runs only for the calls
+# Claude Code is about to ask its user about. Either way it hands the call to the bridge, which puts it to the session's spawner as a message with a token and blocks
 # until `antiphon approve <token>` or `antiphon deny <token> -- <why>` answers, or the
 # argument's seconds run out (585 as installed, short of Claude Code's 600 s hook timeout
 # by enough to print a decision; 595 when the argument is left off).
@@ -28,7 +28,7 @@ import sys
 import time
 from pathlib import Path
 
-socket_path, budget = sys.argv[1], float(sys.argv[2])
+socket_path, budget, event = sys.argv[1], float(sys.argv[2]), sys.argv[3]
 log_path = Path(socket_path).parent / "log" / "hooks.jsonl"
 
 
@@ -99,11 +99,16 @@ except Deferred:
 except Exception as e:
     decision, why = "deny", f"antiphon could not put this to the session's spawner: {e!r}"
 
-out = {"hookEventName": "PreToolUse", "permissionDecision": decision}
-if decision == "deny" or why:
-    out["permissionDecisionReason"] = why or "denied by the session that started this one"
+if decision == "deny" and not why:
+    why = "denied by the session that started this one"
+if event == "PermissionRequest":
+    out = {"hookEventName": event, "decision": {"behavior": decision, **({"message": why} if why else {})}}
+else:
+    out = {"hookEventName": event, "permissionDecision": decision}
+    if why:
+        out["permissionDecisionReason"] = why
 answer = {"hookSpecificOutput": out}
 record("out", answer)
 print(json.dumps(answer))
 PY
-)" "${ANTIPHON_HOME:-$HOME/.antiphon}/bridge.sock" "${1:-595}"
+)" "${ANTIPHON_HOME:-$HOME/.antiphon}/bridge.sock" "${1:-595}" "${2:-PreToolUse}"

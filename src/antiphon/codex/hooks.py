@@ -301,6 +301,9 @@ def add_script(data: dict, script: str, event: str, matcher: str | None, timeout
     """Append one matcher group running `script` through the shim; the handler entry added."""
     handler = {
         "type": "command", "command": shim_command(script, timeout), "timeout": timeout,
+        # The shim denies whatever it cannot decide; this covers a shim killed before it can
+        # say so, which Codex otherwise takes as leave to run the call.
+        "onFailure": "block",
         "statusMessage": f"antiphon: Claude hook {os.path.basename(script)} (an ask blocks until antiphon approve|deny <token>)",
     }
     group = {"hooks": [handler]}

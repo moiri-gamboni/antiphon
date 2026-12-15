@@ -761,6 +761,32 @@ def test_start_claude_passes_the_directory_name_model_gate_and_prompt(tmp_path, 
     assert "helper" in capsys.readouterr().out
 
 
+def test_start_claude_passes_the_effort_and_the_prompt_gate(tmp_path):
+    client = RecordingClient(tmp_path, start_claude=STARTED_SESSION)
+    assert cli.verb_start(start_claude_args(effort="high", gate_prompts=True), client) == 0
+    [(_, sent)] = client.calls
+    assert sent["effort"] == "high" and sent["gate_prompts"] is True
+
+
+def test_a_gate_on_a_codex_thread_is_refused_rather_than_ignored(tmp_path, capsys):
+    client = RecordingClient(tmp_path)
+    args = cli.build_parser().parse_args(["start", "-C", "/", "--gate", "Bash"])
+    assert cli.verb_start(args, client) == 2
+    assert client.calls == []
+    assert "--review-by-parent" in capsys.readouterr().err
+
+
+def test_send_queue_reports_the_queueing_and_refuses_a_wait(tmp_path, capsys):
+    client = RecordingClient(tmp_path, send={"kind": "queued", "name": "helper", "thread_id": "t1"})
+    args = cli.build_parser().parse_args(["send", "helper", "--queue", "--", "then", "this"])
+    assert cli.verb_send(args, client) == 0
+    assert client.calls == [("send", {"target": "helper", "text": "then this", "queue": True})]
+    assert "queued on helper" in capsys.readouterr().out
+    args = cli.build_parser().parse_args(["send", "helper", "--queue", "--wait", "--", "x"])
+    assert cli.verb_send(args, client) == 2
+    assert len(client.calls) == 1
+
+
 def test_start_claude_refuses_the_flags_that_only_fit_a_codex_thread(tmp_path, capsys):
     client = RecordingClient(tmp_path, start_claude=STARTED_SESSION)
     assert cli.verb_start(start_claude_args(read_only=True), client) == 2
