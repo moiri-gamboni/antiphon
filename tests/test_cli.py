@@ -193,6 +193,15 @@ def test_start_defaults_the_directory_to_the_callers_cwd(rig, capsys, monkeypatc
     assert rig.daemon.received("thread/start")[0]["params"]["cwd"] == str(rig.tmp)
 
 
+@pytest.mark.parametrize("flags", [[], ["--claude"]])
+def test_start_refuses_a_directory_that_does_not_exist_before_starting_anything(tmp_path, capsys, flags):
+    client = RecordingClient(tmp_path)
+    missing = str(tmp_path / "nowhere")
+    assert cli.verb_start(cli.build_parser().parse_args(["start", *flags, "-C", missing]), client) == 2
+    assert client.calls == []
+    assert missing in capsys.readouterr().err
+
+
 AGENT_FILE = """---
 name: code-explorer
 description: traces a feature through the code
@@ -734,7 +743,7 @@ STARTED_SESSION = {"name": "helper", "session_id": "1ec2f3d4-0000-4000-8000-0000
 
 
 def start_claude_args(**overrides):
-    parsed = cli.build_parser().parse_args(["start", "--claude", "-C", "/work", "-n", "helper"])
+    parsed = cli.build_parser().parse_args(["start", "--claude", "-C", "/", "-n", "helper"])
     for key, value in overrides.items():
         setattr(parsed, key, value)
     return parsed
@@ -746,7 +755,7 @@ def test_start_claude_passes_the_directory_name_model_gate_and_prompt(tmp_path, 
     assert cli.verb_start(args, client) == 0
     [(op, sent)] = client.calls
     assert op == "start_claude"
-    assert sent["cwd"] == "/work" and sent["name"] == "helper"
+    assert sent["cwd"] == "/" and sent["name"] == "helper"
     assert sent["model"] == "sonnet" and sent["gate"] == "Bash"
     assert sent["prompt"] == "read the diff"
     assert "helper" in capsys.readouterr().out

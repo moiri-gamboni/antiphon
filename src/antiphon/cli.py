@@ -168,6 +168,10 @@ def verb_start(args, client: Client) -> int:
     if misplaced is not None:
         print(f'antiphon: {misplaced} goes before the --: antiphon start {misplaced} -- "<brief>"', file=sys.stderr)
         return 2
+    if not os.path.isdir(args.cwd):
+        # The daemon starts a thread in a missing directory without complaint; its commands fail later.
+        print(f"antiphon: -C: no such directory: {args.cwd}", file=sys.stderr)
+        return 2
     instructions = None
     if args.instructions is not None:
         try:
