@@ -14,7 +14,7 @@ antiphon makes Claude Code sessions and Codex CLI sessions peers of each other o
 ## Commands
 
 ```
-uv run pytest -q -W error      # the whole suite; every test runs in temporary homes and never touches the user's Codex, Claude or antiphon state
+uv run pytest -q -W error      # the whole suite, which GitHub Actions also runs on every push; every test runs in temporary homes and never touches the user's Codex, Claude or antiphon state
 ./install.sh install            # skills + background service; --no-service, --human-approvals; ./install.sh uninstall reverses it
 ```
 
