@@ -1011,6 +1011,136 @@ def test_a_queued_message_survives_a_daemon_that_is_away_and_one_it_refuses_is_d
     assert texts == ["go", "then this", "then this"]
 
 
+async def _busy_with_queue(rig: Rig, *queued: str) -> None:
+    await rig.start_thread()
+    for text in ("go", *queued):
+        await rig.bridge.dispatch("send", {"target": "helper", "text": text, "queue": True}, HUMAN)
+
+
+def test_stopping_a_busy_thread_never_starts_what_was_queued_on_it(short_tmp):
+    async def body():
+        async with Rig(short_tmp) as rig:
+            await _busy_with_queue(rig, "then this")
+
+            def interrupt(params):
+                # The turn's end arrives right behind the reply (turn-active.jsonl).
+                ended = for_thread(COMPLETED_NOTICE)
+                ended["turn"].update(id=TURN_ID, status="interrupted")
+                asyncio.get_running_loop().create_task(rig.fake.notify("turn/completed", ended))
+                return {"result": {}}
+
+            async def unsubscribe(params):
+                await asyncio.sleep(0.05)
+                return {"result": {}}
+
+            rig.fake.replies["turn/interrupt"] = interrupt
+            rig.fake.replies["thread/unsubscribe"] = unsubscribe
+            stopped = await rig.bridge.dispatch("stop", {"target": "helper"}, HUMAN)
+            await asyncio.sleep(0.1)
+            return stopped, turn_texts(rig)
+
+    stopped, texts = run(body())
+    assert texts == ["go"]
+    assert stopped["queued_dropped"] == 1
+
+
+def test_queued_messages_go_out_one_at_a_time_after_a_turn_that_ended_unseen(short_tmp):
+    ended = copy.deepcopy(COMPLETED_TURN)
+    ended["id"] = TURN_ID
+
+    async def body():
+        async with Rig(short_tmp) as rig:
+            await _busy_with_queue(rig, "second", "third")
+            rig.fake.replies["thread/turns/list"] = turns_list(ended)
+            await rig.fake.drop()
+            await until(lambda: len(turn_texts(rig)) >= 2)
+            await rig.bridge.reconcile()
+            return turn_texts(rig), rig.bridge.state.threads[THREAD_ID].queued
+
+    assert run(body()) == (["go", "second"], ["third"])
+
+
+def test_a_human_tui_thread_cut_off_by_a_restart_is_reported_and_left_to_the_human(short_tmp):
+    async def body():
+        async with Rig(short_tmp) as rig:
+            await rig.start_thread()
+            rig.bridge.state.threads[THREAD_ID].origin = "adopted"
+            rig.fake.replies["thread/loaded/list"] = {"result": {"data": [THREAD_ID], "nextCursor": None}}
+            rig.fake.replies["thread/read"] = {"result": {"thread": THREAD_START.result(2)["thread"]}}
+            await rig.bridge.dispatch("send", {"target": "helper", "text": "go"}, HUMAN)
+            rig.fake.replies["thread/turns/list"] = restarted_mid_turn()
+            await rig.fake.drop()
+            await until(lambda: rig.bridge.state.threads[THREAD_ID].outcome is not None)
+            return rig.bridge.state.threads[THREAD_ID].outcome, turn_texts(rig)
+
+    assert run(body()) == ("interrupted", ["go"])
+
+
+def test_a_thread_is_carried_on_again_after_a_turn_of_its_has_ended(short_tmp):
+    async def body():
+        async with Rig(short_tmp) as rig:
+            await _busy_thread_across_a_restart(rig, restarted_mid_turn())
+            await until(lambda: len(turn_texts(rig)) == 2)
+            await rig.fake.notify("turn/completed", for_thread(COMPLETED_NOTICE))
+            await until(lambda: rig.bridge.state.threads[THREAD_ID].status == "idle")
+            await rig.bridge.dispatch("send", {"target": "helper", "text": "more"}, HUMAN)
+            await rig.fake.drop()
+            await until(lambda: len(turn_texts(rig)) == 4)
+            return turn_texts(rig)
+
+    assert [t[:16] for t in run(body())] == ["go", "[from antiphon] ", "more", "[from antiphon] "]
+
+
+def test_an_interrupt_while_the_bridge_reconnects_is_not_undone_by_the_carry_on(short_tmp):
+    async def body():
+        async with Rig(short_tmp) as rig:
+            await rig.start_thread()
+            await rig.bridge.dispatch("send", {"target": "helper", "text": "go"}, HUMAN)
+            rig.fake.replies["thread/turns/list"] = restarted_mid_turn()
+            resumed = rig.fake.replies["thread/resume"]
+
+            async def slow_resume(params):
+                await asyncio.sleep(0.2)
+                return resumed
+
+            rig.fake.replies["thread/resume"] = slow_resume
+            await rig.fake.drop()
+            await rig.fake.wait_request("thread/resume")
+            await rig.bridge.dispatch("interrupt", {"target": "helper"}, HUMAN)
+            await until(lambda: rig.bridge.state.threads[THREAD_ID].outcome is not None)
+            return rig.bridge.state.threads[THREAD_ID].outcome, turn_texts(rig)
+
+    assert run(body()) == ("interrupted", ["go"])
+
+
+def test_a_turn_whose_fate_cannot_be_read_is_asked_about_again(short_tmp):
+    async def body():
+        async with Rig(short_tmp) as rig:
+            await _busy_thread_across_a_restart(rig, {"error": {"code": -32603, "message": "not now"}})
+            before = rig.bridge.state.threads[THREAD_ID].status
+            rig.fake.replies["thread/turns/list"] = turns_list({**COMPLETED_TURN, "id": TURN_ID})
+            await rig.bridge.reconcile()
+            return before, rig.bridge.state.threads[THREAD_ID].outcome
+
+    assert run(body()) == ("busy", "completed")
+
+
+def test_a_report_to_a_codex_thread_waits_out_a_restarting_daemon(short_tmp):
+    async def body():
+        async with Rig(short_tmp) as rig:
+            await rig.start_thread(name="parent")
+            rig.fake.replies["thread/start"] = second_thread_reply()
+            await rig.start_thread(name="child", caller=CODEX_ME)
+            accepts = rig.fake.replies["turn/start"]
+            rig.fake.replies["turn/start"] = {"error": load_fixture("daemon-draining.jsonl").error(4)}
+            await rig.bridge.deliver_to_spawner(rig.bridge.state.threads[OTHER_ID], "the answer")
+            rig.fake.replies["turn/start"] = accepts
+            await rig.bridge.reconcile()
+            return turn_texts(rig), rig.bridge.state.threads[THREAD_ID].queued
+
+    assert run(body()) == (["the answer", "the answer"], [])
+
+
 def test_a_codex_caller_queues_labelled_text_on_a_thread_it_did_not_spawn(short_tmp):
     async def body():
         async with Rig(short_tmp) as rig:

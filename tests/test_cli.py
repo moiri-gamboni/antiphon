@@ -301,7 +301,7 @@ def test_a_failed_turn_exits_6_with_the_failure_text(rig, capsys):
     assert out.startswith("failed: You’ve hit your usage limit")
 
 
-def test_wait_survives_a_bridge_restart(rig, capsys):
+def test_wait_survives_a_bridge_restart(rig, capsys, monkeypatch):
     assert rig.run("start", "-n", "helper", "-C", str(rig.tmp), capsys=capsys)[0] == 0
     assert rig.run("send", "helper", "--", "go", capsys=capsys)[0] == 0
     # The restarted bridge learns the thread's status from thread/resume: the turn is still running.
@@ -309,15 +309,26 @@ def test_wait_survives_a_bridge_restart(rig, capsys):
     mid_turn["thread"]["status"] = {"type": "active", "activeFlags": []}
     rig.daemon.replies["thread/resume"] = {"result": mid_turn}
     rig.daemon.replies["thread/turns/list"] = {"result": {"data": [TURN_STARTED["turn"]], "nextCursor": None, "backwardsCursor": None}}
-    waiting = subprocess.Popen([sys.executable, "-m", "antiphon", "wait", "helper"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=dict(os.environ))
-    time.sleep(0.5)
+    sent, codes, call_raw = threading.Event(), [], ipc.call_raw
+
+    def watched(path, op, *args, **kwargs):
+        if op == "wait":
+            sent.set()
+        return call_raw(path, op, *args, **kwargs)
+
+    monkeypatch.setattr(ipc, "call_raw", watched)
+    waiting = threading.Thread(target=lambda: codes.append(cli.main(["wait", "helper"])), daemon=True)
+    waiting.start()
+    assert sent.wait(10)
+    time.sleep(0.2)  # for the request to reach the bridge
     os.kill(rig.bridge_pid(), signal.SIGKILL)
     rig.daemon.wait_connections(2, timeout=15)
     rig.daemon.wait_request("thread/resume", timeout=10)
     time.sleep(0.3)
     rig.daemon.notify("turn/completed", for_thread(COMPLETED_NOTICE))
-    out, err = waiting.communicate(timeout=15)
-    assert waiting.returncode == 0, err
+    waiting.join(timeout=15)
+    out, err = capsys.readouterr()
+    assert codes == [0], err
     assert out == "DONE\n"
 
 
@@ -761,6 +772,11 @@ def test_start_claude_passes_the_directory_name_model_gate_and_prompt(tmp_path, 
     assert "helper" in capsys.readouterr().out
 
 
+def test_start_claude_refuses_an_effort_claude_code_would_ignore(tmp_path, capsys):
+    assert cli.verb_start(start_claude_args(effort="minimal"), RecordingClient(tmp_path)) == 2
+    assert "low, medium, high, xhigh, max" in capsys.readouterr().err
+
+
 def test_start_claude_passes_the_effort_and_the_prompt_gate(tmp_path):
     client = RecordingClient(tmp_path, start_claude=STARTED_SESSION)
     assert cli.verb_start(start_claude_args(effort="high", gate_prompts=True), client) == 0
@@ -772,11 +788,6 @@ def test_a_gate_on_a_codex_thread_is_refused_rather_than_ignored(tmp_path, capsy
     client = RecordingClient(tmp_path)
     args = cli.build_parser().parse_args(["start", "-C", "/", "--gate", "Bash"])
     assert cli.verb_start(args, client) == 2
-def test_start_claude_refuses_an_effort_claude_code_would_ignore(tmp_path, capsys):
-    assert cli.verb_start(start_claude_args(effort="minimal"), RecordingClient(tmp_path)) == 2
-    assert "low, medium, high, xhigh, max" in capsys.readouterr().err
-
-
     assert client.calls == []
     assert "--review-by-parent" in capsys.readouterr().err
 

@@ -79,7 +79,7 @@ RESTART_INTERRUPTED = ("the Codex daemon restarted while the turn was running, w
 CARRY_ON = ("[from antiphon] The Codex daemon restarted and ended your turn before it finished. Carry on with that work "
             "from where this conversation stands. Check the current state before repeating anything: a command that was "
             "running may have finished, or stopped part-way.")
-RECOVERED_TURNS = 5  # how far back to look for the turn that was running; messages queued on the thread start newer ones
+RECOVERED_TURNS = 5  # how far back to look for the turn that was running; messages in Codex's own queue start newer ones
 
 
 class AlreadyRunning(Exception):
@@ -273,9 +273,11 @@ class Bridge:
         self.codex_failures: dict[str, str] = {}
         self._unknown_actions: set[str] = set()
         self._recovered_turns: set[str] = set()  # turn ids announced from the turn list, whose completion may still arrive
-        # Threads whose turn was running when the daemon connection last dropped, in this bridge's
-        # own lifetime, so nothing left over from before a reboot is ever taken up again.
+        # Threads whose turn was running when the daemon connection dropped, in this bridge's own
+        # lifetime, so nothing left over from before a reboot is ever taken up again. A thread
+        # leaves it once it has been told to carry on, or its turn is known to be over.
         self._cut_off: set[str] = set()
+        self._holding_queue: set[str] = set()  # threads whose queue must not move: a message is going out, or a stop is under way
         self._carried_on: set[str] = set()  # threads already told to carry on, until a turn of theirs ends
         self._context: dict[str, str] = {}  # thread id -> how full its context was after its last model call
         self._turn_waiters: dict[str, list[asyncio.Future]] = {}
@@ -424,12 +426,12 @@ class Bridge:
             thread, _ = self.approvals.find(args["token"])
         else:
             thread = self.resolve_peer(args["target"])
-        # A Codex thread renaming itself is not acting on another caller's thread.
-        renames_itself = op == "name" and isinstance(thread, ThreadState) and thread.thread_id == caller.codex_thread
         if op in ("approve", "deny") and caller.claude_session_id in self.state.sessions and thread.spawner != caller.owner_id:
             # A session started here has its own calls held for an answer, so it answers only
             # for threads it started: otherwise it could let its own held call through.
             raise IpcError("forbidden", callers.forbidden_message(caller, op, thread.spawner))
+        # A Codex thread renaming itself is not acting on another caller's thread.
+        renames_itself = op == "name" and isinstance(thread, ThreadState) and thread.thread_id == caller.codex_thread
         spawner = None if renames_itself else thread.spawner
         if not callers.permits(caller, spawner):
             raise IpcError("forbidden", callers.forbidden_message(caller, op, spawner))
@@ -592,6 +594,7 @@ class Bridge:
         """Record a finished turn's outcome, wake the waiters, and announce it."""
         status, final = _outcome(turn)
         self._carried_on.discard(thread.thread_id)
+        self._cut_off.discard(thread.thread_id)
         thread.outcome = status
         thread.final = final
         thread.active_turn_id = None
@@ -607,9 +610,11 @@ class Bridge:
         """Start the next queued message's turn. The queue is the bridge's own although Codex
         has one per thread: after a restart the daemon runs its queue before any client is
         back, ahead of the work the restart cut off and without the network access a thread
-        of ours has (restart-with-queue.jsonl)."""
-        if not thread.queued or thread.status not in ("idle", "unloaded"):
+        of ours has (restart-with-queue.jsonl). A turn's end and a reconcile pass can both
+        come here at once, and the thread reads idle until the message has been taken."""
+        if not thread.queued or thread.status not in ("idle", "unloaded") or thread.thread_id in self._holding_queue:
             return
+        self._holding_queue.add(thread.thread_id)
         text = thread.queued.pop(0)
         try:
             await self._deliver_into(thread, text)
@@ -619,6 +624,8 @@ class Bridge:
         except (IpcError, TransportClosed, TimeoutError) as e:
             log.warning("queued message for %s waits for the next pass: %r", thread.name, e)
             thread.queued.insert(0, text)
+        finally:
+            self._holding_queue.discard(thread.thread_id)
         self.save()
 
     def _wake_waiters(self, thread_id: str, status: str, final: str | None) -> None:
@@ -816,11 +823,13 @@ class Bridge:
         if was_busy:
             try:
                 await self._recover_turn(d, thread)
-            except (TransportClosed, TimeoutError):
+            except (DaemonError, TransportClosed, TimeoutError) as e:
                 # Nobody has heard what became of the turn yet, so the next pass asks again.
                 self.subscribed.pop(thread.thread_id, None)
                 self._set_status(thread, "busy")
-                raise
+                if not isinstance(e, DaemonError):
+                    raise
+                log.warning("what became of the turn on %s could not be read: %r", thread.name, e)
 
     async def _recover_turn(self, d: Daemon, thread: ThreadState) -> None:
         """What became of the turn that was running when the bridge last saw this thread:
@@ -845,6 +854,7 @@ class Bridge:
         self._recovered_turns.add(turn["id"])
         self._record_turn_end(thread, turn)
         if turns[0]["status"] == "inProgress":
+            # Another turn has started since, so the thread is busy although that one is over.
             thread.active_turn_id = turns[0]["id"]
             self._set_status(thread, "busy")
 
@@ -859,6 +869,8 @@ class Bridge:
         try:
             await self._deliver_into(thread, CARRY_ON)
         except (DaemonError, IpcError) as e:
+            if isinstance(e, IpcError) and e.kind == "daemon_unreachable":
+                raise TransportClosed(str(e)) from e  # gone again already; the next connection tries again
             log.warning("%s could not be told to carry on after the daemon restart: %r", thread.name, e)
             return False
         self._cut_off.discard(thread.thread_id)
@@ -874,6 +886,8 @@ class Bridge:
         if thread.thread_id not in loaded:
             await self._retire(thread)
             return
+        if thread.status in ("busy", "approval") and self.subscribed.get(thread.thread_id) != d.epoch:
+            return  # subscribing finds out what became of the turn, which reading "idle" here would hide
         try:
             result = await d.thread_read(thread.thread_id)
         except DaemonError as e:
@@ -932,6 +946,8 @@ class Bridge:
 
     async def _retire(self, thread: ThreadState) -> None:
         self._retired_sub_agents.update(thread.sub_agents)
+        for text in thread.queued:
+            log.warning("%s went away with a message still queued: %.200s", thread.name, text)
         self.state.threads.pop(thread.thread_id, None)
         await self._child_exited(thread)
         self.subscribed.pop(thread.thread_id, None)
@@ -1080,9 +1096,14 @@ class Bridge:
         if spawner in self.state.threads:
             try:
                 await self._deliver_into(self.state.threads[spawner], text)
-            except (IpcError, DaemonError, TransportClosed, TimeoutError) as e:
+            except DaemonError as e:
                 log.warning("could not deliver %s's report into its spawner thread: %r", thread.name, e)
                 return False
+            except (IpcError, TransportClosed, TimeoutError) as e:
+                # Turns end while a restarting daemon waits for them and takes no new ones.
+                log.warning("%s's report waits until its spawner thread can take it: %r", thread.name, e)
+                self.state.threads[spawner].queued.append(text)
+                self.save()
             return True
         record = registry.resolve_session(spawner, self.sessions_dir)
         if record is None:
@@ -1311,7 +1332,7 @@ class Bridge:
         thread = self.resolve(args["target"])
         text = args["text"]
         try:
-            if args.get("queue") and (thread.status in ("busy", "approval") or thread.queued):
+            if args.get("queue") and (thread.status in ("busy", "approval") or thread.queued or thread.thread_id in self._holding_queue):
                 thread.queued.append(text)
                 self.save()
                 return {"kind": "queued", "thread_id": thread.thread_id, "name": thread.name}
@@ -1330,6 +1351,8 @@ class Bridge:
         turn_id = thread.active_turn_id
         if turn_id is None:
             return {"noop": "idle"}
+        # A turn a daemon restart cut off is not to be taken up again after this.
+        self._cut_off.discard(thread.thread_id)
         try:
             await d.turn_interrupt(thread.thread_id, turn_id)
         except DaemonError as e:
@@ -1424,9 +1447,18 @@ class Bridge:
 
     @staticmethod
     def _can_auto_retire(thread: ThreadState) -> bool:
-        return thread.status == "idle" and thread.active_turn_id is None and not any(not p["resolved"] for p in thread.pending)
+        return thread.status == "idle" and thread.active_turn_id is None and not thread.queued and not any(not p["resolved"] for p in thread.pending)
 
     async def _stop_thread(self, thread: ThreadState, *, only_idle: bool = False) -> dict | None:
+        # The interrupt below ends the turn the queued messages are waiting for.
+        self._holding_queue.add(thread.thread_id)
+        self._cut_off.discard(thread.thread_id)
+        try:
+            return await self._stop_held_thread(thread, only_idle)
+        finally:
+            self._holding_queue.discard(thread.thread_id)
+
+    async def _stop_held_thread(self, thread: ThreadState, only_idle: bool) -> dict | None:
         d = self.daemon
         if d is not None:
             if thread.active_turn_id is not None:
@@ -1446,6 +1478,8 @@ class Bridge:
         if thread.instructions is not None:
             self.state.stopped_instructions[thread.thread_id] = thread.instructions
         reply = {"name": thread.name, "thread_id": thread.thread_id}
+        if thread.queued:
+            reply["queued_dropped"] = len(thread.queued)
         if thread.worktree is not None:
             reason = await asyncio.to_thread(self._remove_worktree, thread.worktree)
             if reason is not None:

@@ -132,7 +132,9 @@ def describe_action(action: dict) -> tuple[str, str]:
 def requested_action(params: dict) -> str:
     """One line naming what a blocking request asks for. The schema makes the command
     optional: a request for network access can name a host instead. Only the shape with a
-    command is captured; the network one follows the schema."""
+    command is captured; the others follow the schema."""
+    if params.get("kind") == "writeStdin":
+        return f"input to a command already running: {params.get('command') or 'not named'}"
     if params.get("command"):
         return params["command"]
     network = params.get("networkApprovalContext")
@@ -274,7 +276,7 @@ class Approvals:
         # The item id is unique for the life of the item, so it survives a daemon and
         # bridge restart; the epoch:id fallback is only for a request that carries none.
         # One item can ask several times (a subcommand, or input to a running process), and
-        # each of those carries an approvalId of its own.
+        # each of those carries an approvalId of its own (from the schema; no capture has one).
         token = token_for(params.get("approvalId") or params.get("itemId") or f"{self.bridge.daemon.epoch}:{request_id}")
         already = next((p for p in self.pending(thread) if p.token == token), None)
         if already is not None:
@@ -481,7 +483,7 @@ class Approvals:
         self._store(thread, [p for p in self.pending(thread) if p.token != record.token])
         text = (
             f'The approval request in "{thread.name}" (token {record.token}) for `{record.command}` was lost when the connection to Codex dropped, '
-            "and the thread is no longer waiting on it. It asks again if its work still needs the action."
+            "and the thread is no longer waiting on it. If it is still working and needs the action, it asks again."
         )
         log.warning("approval request %s lost with its connection; %s is no longer waiting on it", record.token, thread.name)
         self.bridge._spawn(self.bridge.deliver_to_spawner(thread, text), "antiphon-approval-notice")

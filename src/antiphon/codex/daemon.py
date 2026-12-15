@@ -47,9 +47,9 @@ START_COMMAND = ["codex", "app-server", "daemon", "start"]
 
 INTERNAL_ERROR = -32603  # JSON-RPC: the handler failed
 
-# The `data` of the error a daemon on its way down answers new turns and threads with, for
+# The `data.reason` of the error a daemon on its way down answers new turns and threads with, for
 # up to a minute while it lets running turns finish (daemon-draining.jsonl).
-SHUTTING_DOWN = {"reason": "serverShuttingDown"}
+SHUTTING_DOWN = "serverShuttingDown"
 
 # Codex leaves skill descriptions out of what a thread sees unless told otherwise, and a
 # thread that sees names alone picks skills by name.
@@ -171,7 +171,8 @@ class Daemon:
         finally:
             self._pending.pop(request_id, None)
         if "error" in message:
-            if message["error"].get("data") == SHUTTING_DOWN:
+            data = message["error"].get("data")
+            if isinstance(data, dict) and data.get("reason") == SHUTTING_DOWN:
                 # The request is fine and the connection is about to go, so it fails the way
                 # a dropped connection does: the caller may retry once the daemon is back.
                 raise ws.TransportClosed("the daemon is shutting down to restart; retry in a minute")
@@ -227,7 +228,7 @@ class Daemon:
         `THREAD_CONFIG` goes with them, since the rebuilt session reads its config anew too.
 
         `excludeTurns` leaves the history out of the reply: Codex deprecates sending it whole,
-        and the one turn the bridge reads comes from `thread/turns/list`."""
+        and the few turns the bridge reads come from `thread/turns/list`."""
         params = {"threadId": thread_id, "excludeTurns": True}
         if instructions is not None:
             params["developerInstructions"] = instructions

@@ -42,7 +42,7 @@ followed, in the Claude Code session, by `SendMessage(to: "reviewer", message: <
 
 When a turn ends, the thread's full final answer is delivered to the session that started it, as an ordinary cross-session message from the thread's name (`start --no-report` turns this off); then every session that subscribed with `notify_when_idle` gets the idle notice, with the first 200 characters of the answer as its detail. A failed turn reports `failed: <error>` the same way and an interrupted one `interrupted`. A message sent into a running turn joins it and never ends it; `antiphon send --queue` holds one back until the running turn has ended, then gives it a turn of its own. `start --wait`, `send --wait` and `wait` also print the answer in the command's output, and survive one bridge restart mid-wait.
 
-A Codex daemon restart (an update does one) ends every running turn. antiphon then tells each spawned thread that was mid-turn to carry on from its history, and the answer of that turn is the one reported and the one a `wait` prints. A turn cut off a second time before it ends, or cut off while the bridge was down too (a reboot), is reported as `interrupted` with the cause instead, and a new message starts a new turn. During the minute a restarting daemon gives running turns to finish, it accepts no new ones: `start` and `send` to an idle thread exit 5, and work again once it is back.
+A Codex daemon restart (an update does one) ends every running turn. antiphon then tells each spawned thread that was mid-turn to carry on from its history, and the answer of that turn is the one reported and the one a `wait` prints. A turn cut off a second time before it ends, or cut off while the bridge was down too (a reboot), is reported as `interrupted` with the cause instead, as is a turn of a Codex TUI a human started, and a new message starts a new turn. During the minute a restarting daemon gives running turns to finish, it accepts no new ones: `start` and `send` to an idle thread exit 5, and work again once it is back.
 
 Each hosted thread is represented by a small child process of the bridge, because Claude Code lists a peer only while the pid in its record is alive. The children exit with the bridge, telling their subscribers `exited`, and come back when it restarts.
 
@@ -154,7 +154,7 @@ The reverse holds too: a plain `codex` TUI you start is adopted by the bridge wi
 
 `antiphon usage` lists what every Codex session on this machine used in the last seven days, one row per thread: turns, the time they ran, tokens, an estimated cost, and the thread's share of each of the plan's usage windows. `antiphon usage <name>` covers one thread's whole history. With the name or id of a session that started threads, it covers what they did while they worked for that session. `--by` groups by `spawner`, `model`, `day` or `kind` instead, `--since` and `--until` pick the days, and `--json` prints every field.
 
-The numbers come from the session files Codex itself writes under `~/.codex/sessions`, so they include sessions antiphon had no part in and need no setup. How to read them:
+The numbers come from the session files Codex itself writes under `~/.codex/sessions`, archived ones included, so they include sessions antiphon had no part in and need no setup. How to read them:
 
 - A thread's row includes its sub-agents and the automatic approval reviewer; `--by kind` separates the three. Their time is inside the thread's turns, so it is not added to them.
 - `input` includes the cached part, whose share is the `cached` column, and `output` includes `reasoning`.
@@ -178,7 +178,7 @@ Options go before the `--` separator; everything after it is the prompt or messa
 | `status [TARGET]` | A thread's state (status, active turn, last outcome, context used, queued messages, pending escalations, sub-agents, worktree), a started session's (directory, spawner, job id, pending escalations), or with no target the bridge's, with the Codex plan and how much of its usage windows is spent |
 | `usage [TARGET]` | What Codex sessions used: turns, active time, tokens, estimated cost and share of the plan (see [Seeing what Codex used](#seeing-what-codex-used)) |
 | `ls` | Every peer on the machine: Claude Code sessions, Codex threads, and Codex sub-agents indented under their parent. The first line names the caller when it is a peer; `*` marks its row |
-| `stop TARGET` | Retires a thread as a peer, or ends a started Claude Code session (`claude stop`). Transcripts and `--worktree` branches stay; a clean worktree checkout is removed, a dirty one kept |
+| `stop TARGET` | Retires a thread as a peer, or ends a started Claude Code session (`claude stop`). Transcripts and `--worktree` branches stay; a clean worktree checkout is removed, a dirty one kept. Messages still queued never run; it prints how many |
 | `resume TARGET` | Hosts a stopped thread again, or any thread id the daemon knows, with its context, former name and the instructions it was started with |
 | `name [TARGET] NEW` | Renames a thread; inside a Codex thread with no target, that thread |
 | `attach TARGET` | Opens the thread or started session in a new tmux window, or prints the command that does |
