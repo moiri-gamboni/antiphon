@@ -202,11 +202,11 @@ class Daemon:
             "ephemeral": False,
             "serviceName": "antiphon",
             "developerInstructions": instructions,
+            "config": THREAD_CONFIG,
         }
         if model is not None:
             params["model"] = model
         result = await self.request("thread/start", params)
-            "config": THREAD_CONFIG,
         try:
             await self.set_name(result["thread"]["id"], name)
         except DaemonError as e:
@@ -224,18 +224,18 @@ class Daemon:
         A loaded thread keeps its own: there the daemon ignores the parameter, or, with no one
         subscribed, reloads the thread to apply it, so it is not sent. Read from the Codex
         source; the parameter itself is schema-derived, as no capture holds a resume carrying it.
+        `THREAD_CONFIG` goes with them, since the rebuilt session reads its config anew too.
 
         `excludeTurns` leaves the history out of the reply: Codex deprecates sending it whole,
         and the one turn the bridge reads comes from `thread/turns/list`."""
         params = {"threadId": thread_id, "excludeTurns": True}
-        `THREAD_CONFIG` goes with them, since the rebuilt session reads its config anew too.
         if instructions is not None:
             params["developerInstructions"] = instructions
+            params["config"] = THREAD_CONFIG
         return await self.request("thread/resume", params)
 
     async def set_skill_roots(self, roots: list[str]) -> dict:
         """Replace the daemon-wide list of extra skill directories every thread can load."""
-            params["config"] = THREAD_CONFIG
         return await self.request("skills/extraRoots/set", {"extraRoots": roots})
 
     async def thread_read(self, thread_id: str) -> dict:
@@ -266,6 +266,9 @@ class Daemon:
             "input": [{"type": "text", "text": text}],
             "clientUserMessageId": client_id,
         })
+
+    async def rate_limits(self) -> dict:
+        return (await self.request("account/rateLimits/read", {}, timeout=10))["rateLimits"]
 
     async def turn_interrupt(self, thread_id: str, turn_id: str) -> dict:
         return await self.request("turn/interrupt", {"threadId": thread_id, "turnId": turn_id})

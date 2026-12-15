@@ -531,15 +531,15 @@ def build_parser() -> argparse.ArgumentParser:
                             "takes send/wait/stop/attach like a thread, and has no interrupt")
     start.add_argument("--gate", help="with --claude: the tool names whose calls the session asks you about "
                                       "(default: every tool it uses, bar the ones it answers you with)")
+    start.add_argument("--gate-prompts", action="store_true",
+                       help="with --claude: ask you only about the calls Claude Code would stop to ask its user about, so "
+                            "what the session's permission mode or rules allow runs without you (default: ask about every call)")
     start.add_argument("--read-only", action="store_true",
                        help="Codex's read-only sandbox, for review and analysis (default: workspace-write, which "
                             "writes under the directory and /tmp, reads what your user can, and has network access)")
     start.add_argument("-m", "--model", help="the model (default: the Codex or Claude Code default)")
     start.add_argument("--effort", help="the thread's or session's reasoning effort")
     start.add_argument("--instructions", metavar="FILE",
-    start.add_argument("--gate-prompts", action="store_true",
-                       help="with --claude: ask you only about the calls Claude Code would stop to ask its user about, so "
-                            "what the session's permission mode or rules allow runs without you (default: ask about every call)")
                        help="add FILE's text to the thread's developer instructions, after antiphon's own; a leading "
                             "YAML frontmatter block (a first line --- through the next --- line) is dropped, so a "
                             "Claude Code agent or skill file passes as it is; with --claude, the text is appended to "

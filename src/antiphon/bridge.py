@@ -219,6 +219,19 @@ def _outcome(turn: dict) -> tuple[str, str]:
     return status, f"{status}: {message}" if message else status
 
 
+def _usage(limits: dict) -> str:
+    """The Codex plan and how much of each usage window is spent, in one line."""
+    parts = [f"{limits.get('planType') or 'unknown'} plan"]
+    for window in (limits.get("primary"), limits.get("secondary")):
+        if window is None:
+            continue
+        minutes, resets = window.get("windowDurationMins"), window.get("resetsAt")
+        length = "current" if not minutes else f"{minutes // 1440}-day" if minutes >= 1440 else f"{minutes // 60}-hour"
+        until = f", resets {time.strftime('%Y-%m-%d %H:%M', time.localtime(resets))}" if resets else ""
+        parts.append(f"{window['usedPercent']}% of the {length} window used{until}")
+    return "; ".join(parts)
+
+
 def _git(argv: list[str], cwd: str, rawlog: RawLog) -> subprocess.CompletedProcess:
     rawlog.log("out", "git", {"argv": argv, "cwd": cwd})
     done = subprocess.run(["git", *argv], cwd=cwd, capture_output=True, text=True)
@@ -260,6 +273,11 @@ class Bridge:
         self.codex_failures: dict[str, str] = {}
         self._unknown_actions: set[str] = set()
         self._recovered_turns: set[str] = set()  # turn ids announced from the turn list, whose completion may still arrive
+        # Threads whose turn was running when the daemon connection last dropped, in this bridge's
+        # own lifetime, so nothing left over from before a reboot is ever taken up again.
+        self._cut_off: set[str] = set()
+        self._carried_on: set[str] = set()  # threads already told to carry on, until a turn of theirs ends
+        self._context: dict[str, str] = {}  # thread id -> how full its context was after its last model call
         self._turn_waiters: dict[str, list[asyncio.Future]] = {}
         self.last_reconcile: float | None = None
         self._reconcile_lock = asyncio.Lock()
@@ -289,6 +307,7 @@ class Bridge:
             "thread/closed": self.on_thread_closed,
             "thread/deleted": self.on_thread_deleted,
             "thread/name/updated": self.on_thread_name_updated,
+            "thread/tokenUsage/updated": self.on_token_usage,
             "error": self.on_error,
         }
         self.child_events = {
@@ -476,6 +495,7 @@ class Bridge:
                     log.exception("the daemon session ended unexpectedly; reconnecting")
                 finally:
                     self.daemon = None
+                    self._cut_off.update(t.thread_id for t in self.state.threads.values() if t.status in ("busy", "approval"))
                     await d.close()
                 continue
             await asyncio.sleep(delay)
@@ -495,7 +515,6 @@ class Bridge:
         return None
 
     def _watch_pinned_methods(self, d: Daemon) -> None:
-                    self._cut_off.update(t.thread_id for t in self.state.threads.values() if t.status in ("busy", "approval"))
         """Turn a "method not found" on a method we rely on into a degraded reason."""
         original = d.request
 
@@ -567,6 +586,7 @@ class Bridge:
     def _record_turn_end(self, thread: ThreadState, turn: dict) -> None:
         """Record a finished turn's outcome, wake the waiters, and announce it."""
         status, final = _outcome(turn)
+        self._carried_on.discard(thread.thread_id)
         thread.outcome = status
         thread.final = final
         thread.active_turn_id = None
@@ -576,26 +596,6 @@ class Bridge:
         self.save()
         self._wake_waiters(thread.thread_id, status, final)
         self._spawn(self._announce_turn_end(thread, final), "antiphon-turn-end")
-
-    def _wake_waiters(self, thread_id: str, status: str, final: str | None) -> None:
-        """Hand every pending `wait` on a thread a terminal status, so a stop or a
-        thread going away answers the waiter at once instead of at its own timeout."""
-        for waiter in self._turn_waiters.pop(thread_id, []):
-            if not waiter.done():
-                waiter.set_result((status, final))
-
-    async def _announce_turn_end(self, thread: ThreadState, final: str) -> None:
-        """Report the outcome to the spawner, then tell the child's subscribers the thread is idle."""
-        self._carried_on.discard(thread.thread_id)
-        if thread.origin == "spawned" and thread.report and thread.spawner != "human":
-            await self.deliver_to_spawner(thread, final)
-        await self._child_idle(thread, final[:IDLE_DETAIL_CHARS])
-
-    async def on_thread_deleted(self, params) -> None:
-        """A deleted thread is gone for good: nothing can resume it (`thread-delete.jsonl`:
-        every connection hears of it, subscribed or not, and a later thread/resume finds no
-        rollout), so neither a hosted thread nor what a stopped one kept for its resume stays."""
-        thread_id = params["threadId"]
         self._spawn(self._deliver_queued(thread), "antiphon-queued")
 
     async def _deliver_queued(self, thread: ThreadState) -> None:
@@ -615,6 +615,25 @@ class Bridge:
             log.warning("queued message for %s waits for the next pass: %r", thread.name, e)
             thread.queued.insert(0, text)
         self.save()
+
+    def _wake_waiters(self, thread_id: str, status: str, final: str | None) -> None:
+        """Hand every pending `wait` on a thread a terminal status, so a stop or a
+        thread going away answers the waiter at once instead of at its own timeout."""
+        for waiter in self._turn_waiters.pop(thread_id, []):
+            if not waiter.done():
+                waiter.set_result((status, final))
+
+    async def _announce_turn_end(self, thread: ThreadState, final: str) -> None:
+        """Report the outcome to the spawner, then tell the child's subscribers the thread is idle."""
+        if thread.origin == "spawned" and thread.report and thread.spawner != "human":
+            await self.deliver_to_spawner(thread, final)
+        await self._child_idle(thread, final[:IDLE_DETAIL_CHARS])
+
+    async def on_thread_deleted(self, params) -> None:
+        """A deleted thread is gone for good: nothing can resume it (`thread-delete.jsonl`:
+        every connection hears of it, subscribed or not, and a later thread/resume finds no
+        rollout), so neither a hosted thread nor what a stopped one kept for its resume stays."""
+        thread_id = params["threadId"]
         thread = self.state.threads.get(thread_id)
         if thread is not None:
             await self._retire(thread)
@@ -653,6 +672,11 @@ class Bridge:
             return
         thread.last_error = {"message": params["error"].get("message", ""), "at": time.time(), "willRetry": params.get("willRetry")}
         self.save()
+
+    async def on_token_usage(self, params) -> None:
+        usage = params["tokenUsage"]
+        window = usage.get("modelContextWindow")
+        self._context[params["threadId"]] = f"{usage['last']['totalTokens']} tokens" + (f" of {window}" if window else "")
 
     def _set_status(self, thread: ThreadState, status: str) -> None:
         if thread.status == status:
@@ -753,6 +777,7 @@ class Bridge:
                 await self._subscribe(d, thread, cold=thread.thread_id not in loaded)
             if thread.child_pid is None:
                 await self.ensure_peer(thread)
+            await self._deliver_queued(thread)
 
     async def _subscribe(self, d: Daemon, thread: ThreadState, cold: bool) -> None:
         """Resume the thread on this connection, so its turn endings, status changes and
@@ -783,7 +808,6 @@ class Bridge:
                 self.subscribed.pop(thread.thread_id, None)
                 self._set_status(thread, "busy")
                 raise
-            await self._deliver_queued(thread)
 
     async def _recover_turn(self, d: Daemon, thread: ThreadState) -> None:
         """What became of the turn that was running when the bridge last saw this thread:
@@ -802,35 +826,11 @@ class Bridge:
             # A turn a daemon restart took down never completes (restart-mid-turn.jsonl), where
             # an interrupted one has a completedAt (turn-active.jsonl). Said outright, since a
             # bare "interrupted" reads as if a message steered into the turn had ended it.
+            if await self._carry_on(thread):
+                return
             turn = {**turn, "error": {"message": RESTART_INTERRUPTED}}
         self._recovered_turns.add(turn["id"])
         self._record_turn_end(thread, turn)
-
-    async def _refresh_adopted(self, d: Daemon, thread: ThreadState, loaded: set[str]) -> None:
-        """Retire an adopted thread the daemon no longer lists, and read the status of one
-        that could not be subscribed — a terminal's thread before its first turn has no
-        rollout to resume, so `thread/read` is the only thing that reports on it. Once it is
-        subscribed, its status changes arrive as notifications."""
-        if thread.thread_id not in loaded:
-            await self._retire(thread)
-            return
-        try:
-            result = await d.thread_read(thread.thread_id)
-        except DaemonError as e:
-            log.warning("thread/read %s failed: %r", thread.thread_id, e)
-            return
-        self._set_status(thread, _status_of(result["thread"]))
-
-    async def _adopt(self, d: Daemon, thread_ids: list[str]) -> None:
-        """Host the daemon's threads we do not know; sub-agents go under their parent, never as peers."""
-        threads = []
-        for thread_id in thread_ids:
-            try:
-            if await self._carry_on(thread):
-                return
-                threads.append((await d.thread_read(thread_id))["thread"])
-            except DaemonError as e:
-                log.warning("thread/read %s failed: %r", thread_id, e)
         if turns[0]["status"] == "inProgress":
             thread.active_turn_id = turns[0]["id"]
             self._set_status(thread, "busy")
@@ -852,9 +852,37 @@ class Bridge:
         self._carried_on.add(thread.thread_id)
         log.info("%s was mid-turn when the daemon restarted; told to carry on", thread.name)
         return True
+
+    async def _refresh_adopted(self, d: Daemon, thread: ThreadState, loaded: set[str]) -> None:
+        """Retire an adopted thread the daemon no longer lists, and read the status of one
+        that could not be subscribed — a terminal's thread before its first turn has no
+        rollout to resume, so `thread/read` is the only thing that reports on it. Once it is
+        subscribed, its status changes arrive as notifications."""
+        if thread.thread_id not in loaded:
+            await self._retire(thread)
+            return
+        try:
+            result = await d.thread_read(thread.thread_id)
+        except DaemonError as e:
+            log.warning("thread/read %s failed: %r", thread.thread_id, e)
+            return
+        self._set_status(thread, _status_of(result["thread"]))
+
+    async def _adopt(self, d: Daemon, thread_ids: list[str]) -> None:
+        """Host the daemon's threads we do not know; sub-agents go under their parent, never as peers."""
+        threads = []
+        for thread_id in thread_ids:
+            try:
+                threads.append((await d.thread_read(thread_id))["thread"])
+            except DaemonError as e:
+                log.warning("thread/read %s failed: %r", thread_id, e)
         for thread in sorted(threads, key=lambda t: t.get("parentThreadId") is not None):
             parent_id = thread.get("parentThreadId")
-            if parent_id is None:
+            if thread.get("attachedToThreadId") is not None:
+                # A side conversation the TUI keeps beside a thread (attached-thread.jsonl), not
+                # a session of its own.
+                self._retired_sub_agents.add(thread["id"])
+            elif parent_id is None:
                 name = registry.unique_name(thread.get("name") or f"codex-{os.path.basename(thread['cwd'])}", self.taken_names())
                 self.state.threads[thread["id"]] = ThreadState(
                     thread_id=thread["id"], name=name, cwd=thread["cwd"], origin="adopted", spawner="human",
@@ -894,6 +922,7 @@ class Bridge:
         self.state.threads.pop(thread.thread_id, None)
         await self._child_exited(thread)
         self.subscribed.pop(thread.thread_id, None)
+        self._context.pop(thread.thread_id, None)
         self._wake_waiters(thread.thread_id, "stopped", None)
 
     # --- peer children ------------------------------------------------------------------
@@ -1268,6 +1297,10 @@ class Bridge:
         thread = self.resolve(args["target"])
         text = args["text"]
         try:
+            if args.get("queue") and (thread.status in ("busy", "approval") or thread.queued):
+                thread.queued.append(text)
+                self.save()
+                return {"kind": "queued", "thread_id": thread.thread_id, "name": thread.name}
             delivery = await self._deliver_into(thread, text)
         except DaemonError as e:
             raise IpcError("delivery_rejected", f"{e.method}: {e.error.get('message')}", e.error) from e
@@ -1297,10 +1330,6 @@ class Bridge:
         timeout = args.get("timeout") or WAIT_DEFAULT_TIMEOUT
         if thread.status in ("busy", "approval"):
             waiter = asyncio.get_running_loop().create_future()
-            if args.get("queue") and (thread.status in ("busy", "approval") or thread.queued):
-                thread.queued.append(text)
-                self.save()
-                return {"kind": "queued", "thread_id": thread.thread_id, "name": thread.name}
             self._turn_waiters.setdefault(thread.thread_id, []).append(waiter)
             try:
                 status, final = await asyncio.wait_for(waiter, timeout)
@@ -1316,6 +1345,7 @@ class Bridge:
             return {
                 "daemon": self.daemon is not None,
                 "codex": self.daemon.codex_version if self.daemon else None,
+                "codex_usage": await self._codex_usage(),
                 "epoch": self.daemon.epoch if self.daemon else None,
                 "last_reconcile": self.last_reconcile,
                 "threads": len(self.state.threads),
@@ -1333,10 +1363,20 @@ class Bridge:
             "name": thread.name, "thread_id": thread.thread_id, "cwd": thread.cwd, "origin": thread.origin,
             "spawner": thread.spawner, "status": thread.status, "active_turn_id": thread.active_turn_id,
             "pending": self.approvals.labels(thread), "last_error": thread.last_error, "final": thread.final,
-            "outcome": thread.outcome, "read_only": thread.read_only, "child_pid": thread.child_pid,
+            "outcome": thread.outcome, "context": self._context.get(thread.thread_id), "queued": len(thread.queued), "read_only": thread.read_only, "child_pid": thread.child_pid,
             "worktree": thread.worktree,
             "sub_agents": [{"thread_id": s.thread_id, "nickname": s.nickname, "role": s.role, "status": s.status} for s in thread.sub_agents.values()],
         }
+
+    async def _codex_usage(self) -> str | None:
+        """The plan and usage line, or why there is none: a login without a ChatGPT plan has
+        no such limits, and the rest of the status is worth showing either way."""
+        if self.daemon is None:
+            return None
+        try:
+            return _usage(await self.daemon.rate_limits())
+        except (DaemonError, TransportClosed, TimeoutError) as e:
+            return f"not available: {e}"
 
     async def op_ls(self, args: dict, caller: Caller) -> list[dict]:
         rows = []

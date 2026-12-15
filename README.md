@@ -148,7 +148,7 @@ What the script sees and what reaches Codex:
 
 `antiphon attach <name>` inside tmux opens a new window running `codex resume <thread id>` and prints `session:@window.%pane`; outside tmux it prints the command for you to run anywhere. `start --visible` starts a thread and attaches in one step. The thread outlives the window.
 
-The reverse holds too: a plain `codex` TUI you start is adopted by the bridge within 15 seconds, named `codex-<directory>` unless it has a name, and listed as a peer. Messages and `interrupt` drive it like any thread, `notify_when_idle` works on it, and closing the TUI retires it. Codex sub-agents (threads with a parent) are listed under their parent, never registered as peers, and driven only by Codex's own tools.
+The reverse holds too: a plain `codex` TUI you start is adopted by the bridge within 15 seconds, named `codex-<directory>` unless it has a name, and listed as a peer. Messages and `interrupt` drive it like any thread, `notify_when_idle` works on it, and closing the TUI retires it. Codex sub-agents (threads with a parent) are listed under their parent, never registered as peers, and driven only by Codex's own tools. A side conversation saved with its thread is not listed at all.
 
 ## Command reference
 
@@ -162,7 +162,7 @@ Options go before the `--` separator; everything after it is the prompt or messa
 | `send TARGET -- TEXT` | Steers the target's running turn, or starts a turn if it is idle. To a Claude Code session, or from a Codex thread to a thread it did not start, it sends a labelled cross-session message instead, which `--wait` cannot wait on. `--queue` leaves the message until a busy thread's turn has ended |
 | `wait TARGET` | Waits for the thread's turn to end (default 600 s) and prints its final answer, or `<status>: <error>`. From a Codex thread, also waits for the next idle notice of a Claude Code session antiphon started |
 | `interrupt TARGET` | Ends the thread's current turn; prints `nothing to interrupt` when idle. Claude Code sessions have no interrupt |
-| `status [TARGET]` | A thread's state (status, active turn, last outcome, pending escalations, sub-agents, worktree), a started session's (directory, spawner, job id, pending escalations), or with no target the bridge's |
+| `status [TARGET]` | A thread's state (status, active turn, last outcome, context used, queued messages, pending escalations, sub-agents, worktree), a started session's (directory, spawner, job id, pending escalations), or with no target the bridge's, with the Codex plan and how much of its usage windows is spent |
 | `ls` | Every peer on the machine: Claude Code sessions, Codex threads, and Codex sub-agents indented under their parent. The first line names the caller when it is a peer; `*` marks its row |
 | `stop TARGET` | Retires a thread as a peer, or ends a started Claude Code session (`claude stop`). Transcripts and `--worktree` branches stay; a clean worktree checkout is removed, a dirty one kept |
 | `resume TARGET` | Hosts a stopped thread again, or any thread id the daemon knows, with its context, former name and the instructions it was started with |
@@ -212,9 +212,9 @@ Known failures:
 - Turns fail with an expired-token error (`token_expired`), or begin failing after a ChatGPT plan change: log in again (`codex login`, or `codex login --device-auth` on a machine without a browser), then `cd ~ && codex app-server daemon restart`, since a running daemon keeps the token it started with.
 - `start --worktree` exits 2 with `a branch named 'codex/<name>' already exists`: a stopped thread of that name left its branch; pick another name or delete the branch.
 - `approve` exits 2 with `arrived on a Codex connection that dropped`: the daemon has not re-sent the request on the new connection yet; run the command again in a moment. If the token has gone instead, the thread stopped waiting on the approval and the spawner was told so.
+- `start --claude` exits 2 with `Workspace not trusted`: Claude Code starts background sessions only in directories you have trusted. Run `claude` in that directory once and accept the prompt.
 - `start --claude` exits 2 with `did not register as a peer`: the session started but wrote no registry record within 10 s. The message quotes the command and what `claude` printed; `claude agents --json` lists it if it is running, and `claude stop <id>` ends it. A `claude` that is not logged in, or a `--session-id` already in use, fails here.
 - A started session's tool calls are never forwarded: `antiphon status <name>` shows no `hook` entries and `hooks.jsonl` has nothing from the session. Either `start --claude` could not find `hooks/claude-permission-forward.sh` (it warns on stderr, and the session then decides its own permissions), or the session's PATH has no `python3`.
-- `start --claude` exits 2 with `Workspace not trusted`: Claude Code starts background sessions only in directories you have trusted. Run `claude` in that directory once and accept the prompt.
 - The service's bridge exits at once with `a bridge already answers`: a bridge the CLI started is running. Stop it and restart the service; `install.sh` does this itself when it enables the service.
 
 ## Development

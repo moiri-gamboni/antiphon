@@ -408,6 +408,7 @@ def test_thread_start_sends_the_headless_thread_parameters_then_names_the_thread
         "ephemeral": False,
         "serviceName": "antiphon",
         "developerInstructions": daemon_mod.HEADLESS_INSTRUCTIONS,
+        "config": {"features.omit_skill_descriptions": False},
     }
     assert name_params == {"threadId": THREAD_ID, "name": "helper"}
 
@@ -420,7 +421,6 @@ def test_thread_start_keeps_the_thread_when_naming_it_fails(tmp_path):
             return await h.daemon.thread_start("/tmp/work", "helper", read_only=False, model=None)
 
     result = run(body())
-        "config": {"features.omit_skill_descriptions": False},
     assert result["thread"]["id"] == THREAD_ID
 
 

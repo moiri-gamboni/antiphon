@@ -933,6 +933,20 @@ def test_a_queued_turn_about_to_run_after_a_restart_is_not_taken_for_the_cut_off
     assert run(body()) == "completed"
 
 
+def test_a_side_conversation_is_not_hosted_as_a_peer(short_tmp):
+    side = load_fixture("attached-thread.jsonl").result(4)
+
+    async def body():
+        async with Rig(short_tmp) as rig:
+            rig.fake.replies["thread/read"] = {"result": side}
+            rig.fake.replies["thread/loaded/list"] = {"result": {"data": [side["thread"]["id"]], "nextCursor": None}}
+            await rig.bridge.reconcile()
+            await rig.bridge.reconcile()
+            return dict(rig.bridge.state.threads), len(rig.fake.received("thread/read"))
+
+    assert run(body()) == ({}, 1)
+
+
 def turn_texts(rig: Rig) -> list[str]:
     return [m["params"]["input"][0]["text"] for m in rig.fake.received("turn/start")]
 
@@ -1013,6 +1027,25 @@ def test_a_codex_caller_queues_labelled_text_on_a_thread_it_did_not_spawn(short_
                 claude.close()
 
     assert run(body()) == (["[from helper via antiphon]\nping"], "usage")
+
+
+def test_status_shows_the_codex_plan_and_a_threads_context(short_tmp):
+    tokens = load_fixture("queue.jsonl").notifications("thread/tokenUsage/updated")[0]
+
+    async def body():
+        async with Rig(short_tmp) as rig:
+            rig.fake.replies["account/rateLimits/read"] = [
+                {"result": load_fixture("rate-limits.jsonl").result(3)}, {"error": {"code": -32600, "message": "no account"}}]
+            await rig.start_thread()
+            await rig.fake.notify("thread/tokenUsage/updated", for_thread(tokens))
+            await until(lambda: rig.bridge._context)
+            shown, missing = [(await rig.bridge.dispatch("status", {}, HUMAN))["codex_usage"] for _ in range(2)]
+            return shown, missing, (await rig.bridge.dispatch("status", {"target": "helper"}, HUMAN))["context"]
+
+    shown, missing, context = run(body())
+    assert shown.startswith("plus plan; 1% of the 30-day window used, resets 2026-12-")
+    assert missing.startswith("not available: ") and "no account" in missing
+    assert context == "12673 tokens of 258400"
 
 
 def test_a_send_to_a_daemon_that_is_shutting_down_is_retryable(short_tmp):
