@@ -170,7 +170,7 @@ def test_bridge_reconnects_after_the_daemon_drops_the_connection(rig, capsys):
     rig.daemon.replies["thread/loaded/list"] = {"result": {"data": [THREAD_ID], "nextCursor": None}}
     rig.daemon.drop()
     resume = rig.daemon.wait_request("thread/resume", timeout=10)
-    assert resume["params"] == {"threadId": THREAD_ID}
+    assert resume["params"] == {"threadId": THREAD_ID, "excludeTurns": True}
     assert rig.run("ping", capsys=capsys)[0] == 0
     assert len([c for c in rig.daemon.fake.connections if c.upgrade_request]) == 2
 

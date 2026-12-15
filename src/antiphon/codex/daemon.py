@@ -210,8 +210,11 @@ class Daemon:
         recorded message, so a resume without them loses them at the thread's next compaction.
         A loaded thread keeps its own: there the daemon ignores the parameter, or, with no one
         subscribed, reloads the thread to apply it, so it is not sent. Read from the Codex
-        source; the parameter itself is schema-derived, as no capture holds a resume carrying it."""
-        params = {"threadId": thread_id}
+        source; the parameter itself is schema-derived, as no capture holds a resume carrying it.
+
+        `excludeTurns` leaves the history out of the reply: Codex deprecates sending it whole,
+        and the one turn the bridge reads comes from `thread/turns/list`."""
+        params = {"threadId": thread_id, "excludeTurns": True}
         if instructions is not None:
             params["developerInstructions"] = instructions
         return await self.request("thread/resume", params)

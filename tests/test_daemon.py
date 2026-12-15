@@ -451,7 +451,8 @@ def test_thread_resume_carries_instructions_only_when_given(tmp_path):
             await h.daemon.thread_resume(THREAD_ID, "custom")
             return [r["params"] for r in h.fake.received("thread/resume")]
 
-    assert run(body()) == [{"threadId": THREAD_ID}, {"threadId": THREAD_ID, "developerInstructions": "custom"}]
+    assert run(body()) == [{"threadId": THREAD_ID, "excludeTurns": True},
+                           {"threadId": THREAD_ID, "excludeTurns": True, "developerInstructions": "custom"}]
 
 
 def test_turn_start_sends_the_effort_only_when_given(tmp_path):
@@ -502,7 +503,7 @@ def test_active_turn_reads_the_latest_turn_and_reports_it_only_while_in_progress
 @pytest.mark.parametrize(
     "call, method, params",
     [
-        (lambda d: d.thread_resume("t1"), "thread/resume", {"threadId": "t1"}),
+        (lambda d: d.thread_resume("t1"), "thread/resume", {"threadId": "t1", "excludeTurns": True}),
         (lambda d: d.thread_read("t1"), "thread/read", {"threadId": "t1"}),
         (lambda d: d.turn_steer("t1", "u1", "more", "c1"), "turn/steer",
          {"threadId": "t1", "expectedTurnId": "u1", "input": [{"type": "text", "text": "more"}], "clientUserMessageId": "c1"}),
@@ -637,7 +638,7 @@ def test_deliver_resumes_an_unloaded_thread_with_the_instructions_it_was_given(t
             await deliver(h.daemon, THREAD_ID, "carry on", None, instructions="custom")
             return h.fake.received("thread/resume")[0]["params"]
 
-    assert run(body()) == {"threadId": THREAD_ID, "developerInstructions": "custom"}
+    assert run(body()) == {"threadId": THREAD_ID, "excludeTurns": True, "developerInstructions": "custom"}
 
 
 def test_deliver_resumes_when_turn_start_reports_the_thread_not_found(tmp_path):
