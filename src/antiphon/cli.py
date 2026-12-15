@@ -14,6 +14,7 @@ import shlex
 import subprocess
 import sys
 import time
+from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -216,10 +217,10 @@ def _start_claude(args, client: Client, instructions: str | None) -> int:
     if unsupported:
         print(f"antiphon: {', '.join(unsupported)} apply to Codex threads, not to --claude sessions", file=sys.stderr)
         return 2
-    result = client.call("start_claude", {
     if args.effort and args.effort not in launch.EFFORTS:
         print(f"antiphon: Claude Code has no effort level {args.effort!r}; it takes {', '.join(launch.EFFORTS)}", file=sys.stderr)
         return 2
+    result = client.call("start_claude", {
         "cwd": os.path.abspath(args.cwd), "name": args.name, "model": args.model,
         "effort": args.effort, "gate": args.gate, "gate_prompts": args.gate_prompts, "prompt": " ".join(args.prompt) or None, "instructions": instructions,
     }, timeout=REGISTER_WAIT)
@@ -315,8 +316,11 @@ def verb_usage(args, client: Client) -> int:
     if args.since:
         since = args.since
     else:
-        since = 0.0 if args.target else _day_start(f"{datetime.now():%Y-%m-%d}", 1 - USAGE_DEFAULT_DAYS)
+        since = 0.0 if args.target else _day_start(usage.day((args.until or now) - 1), 1 - USAGE_DEFAULT_DAYS)
     until = args.until or now
+    if since >= until:
+        print("antiphon: --since is after --until", file=sys.stderr)
+        return 2
     sessions = usage.read_sessions(codex_home, min([since, *(w.start for w in plan)]))
     # A window's use is split over everything spent in it, whatever this report is narrowed to.
     _, everything = usage.tally(sessions, lambda *_: "", 0.0, now, plan)
@@ -325,26 +329,29 @@ def verb_usage(args, client: Client) -> int:
     def name(session: usage.Session) -> str:
         return names.get(session.root, session.root)
 
-    if args.target:
-        def matches(session: usage.Session) -> bool:
-            return args.target in (session.root, name(session)) or any(
-                args.target in (s["spawner"], s["name"]) for s in spawners.get(session.root, []))
-        sessions = [s for s in sessions if matches(s)]
-        if not sessions:
-            print(f"antiphon: no Codex session belongs to {args.target!r}: not a thread's name or id, nor a recorded spawner's",
-                  file=sys.stderr)
-            return 2
+    def spawner(session: usage.Session, at: float) -> dict | None:
+        """Who the thread worked for at that time: a resume can hand it to someone else, or
+        take up a thread antiphon had no part in until then."""
+        return next((s for s in reversed(spawners.get(session.root, [])) if s["t"] <= at), None)
 
-    def spawner(session: usage.Session, at: float) -> str | None:
-        """Who the thread worked for at that time: a resume can hand it to someone else."""
-        started = spawners.get(session.root)
-        if not started:
-            return None
-        return ([s for s in started if s["t"] <= at] or started[:1])[-1]["name"]
+    if args.target:
+        found = [s for s in sessions if s.root.startswith(args.target) or name(s) == args.target]
+        if not found:
+            # A session may have been renamed between two starts; its id is the same in both.
+            ids = {s["spawner"] for records in spawners.values() for s in records if args.target in (s["spawner"], s["name"])}
+            for session in sessions:
+                calls = [c for c in session.calls if (who := spawner(session, c.at)) and who["spawner"] in ids]
+                if calls:
+                    found.append(replace(session, calls=calls))
+        if not found:
+            print(f"antiphon: no Codex use recorded for {args.target!r}: not a thread's name or id, nor the name or id of a session "
+                  "that started one through antiphon", file=sys.stderr)
+            return 2
+        sessions = found
 
     keys = {
         "thread": lambda session, at, model: session.root,
-        "spawner": lambda session, at, model: spawner(session, at) or "(not recorded)",
+        "spawner": lambda session, at, model: (spawner(session, at) or {"name": "(not recorded)"})["name"],
         "model": lambda session, at, model: model,
         "day": lambda session, at, model: usage.day(at),
         "kind": lambda session, at, model: session.kind,
@@ -374,6 +381,8 @@ def verb_usage(args, client: Client) -> int:
         if untallied:
             print(f"{untallied} session{'s' if untallied > 1 else ''} finished a turn without recording its tokens "
                   "(Codex before 0.155, or a turn that failed before its first model call)")
+        if not table:
+            print(f"no Codex use recorded under {codex_home} in that time")
     return 0
 
 
@@ -398,7 +407,7 @@ def _print_usage(plan_line: str | None, by: str, rows: list[dict], total: dict, 
     for line in lines:
         print("  ".join(cell.ljust(w) if i < left else cell.rjust(w) for i, (cell, w) in enumerate(zip(line, widths, strict=True))).rstrip())
     if total["unpriced"]:
-        print(f"+ leaves out {', '.join(total['unpriced'])}: OpenAI publishes no rate for it")
+        print(f"+ leaves out {', '.join(total['unpriced'])}: not in antiphon's rate table")
 
 
 def verb_ls(args, client: Client) -> int:
@@ -422,6 +431,8 @@ def verb_ls(args, client: Client) -> int:
 def verb_stop(args, client: Client) -> int:
     result = client.call("stop", {"target": args.target})
     print(f"stopped {result['name']}")
+    if "queued_dropped" in result:
+        print(f"{result['queued_dropped']} queued message(s) never ran")
     if "worktree_kept" in result:
         print(f"worktree kept at {result['worktree_kept']}: {result['worktree_reason']}")
     return 0
@@ -676,8 +687,8 @@ def build_parser() -> argparse.ArgumentParser:
     add_verb(sub, "interrupt", help="end the thread's current turn (Claude Code sessions have no such surface)").add_argument("target")
     add_verb(sub, "status", help="a thread's state, or the bridge's").add_argument("target", nargs="?")
     used = add_verb(sub, "usage", help="what Codex sessions used: turns, active time, tokens, cost and share of the plan's windows")
-    used.add_argument("target", nargs="?", help="only this thread, or every thread this session started (name or id; whole history "
-                                               "unless --since is given)")
+    used.add_argument("target", nargs="?", help="only this thread, or what threads did for the session that started them (name or id; "
+                                               "whole history unless --since is given)")
     used.add_argument("--by", choices=["thread", "spawner", "model", "day", "kind"], default="thread",
                       help="one row per thread (default), the session that started it, model, day, or kind: the threads' own "
                            "calls, their sub-agents', the approval reviewer's")

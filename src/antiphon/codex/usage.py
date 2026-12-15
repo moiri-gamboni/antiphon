@@ -34,7 +34,6 @@ CREDITS = {
 CREDITS_PER_DOLLAR = 25
 
 TOKENS = ("input", "cached", "output", "reasoning")  # cached is part of input, reasoning part of output
-KINDS = {"subagent": "sub-agent", "guardian_review": "reviewer"}
 TAGS = ("session_meta", "turn_context", "token_usage_record", "task_started", "task_complete", "turn_aborted")
 MARKS = [f'"{tag}"'.encode() for tag in TAGS]
 
@@ -117,7 +116,9 @@ def read_session(path: Path) -> Session | None:
             payload = entry["payload"]
             tag = payload.get("type") if entry["type"] == "event_msg" else entry["type"]
             if tag == "session_meta" and session is None:
-                session = Session(payload["session_id"], KINDS.get(payload.get("thread_source"), "thread"), payload["cwd"])
+                kind = "thread" if payload["id"] == payload["session_id"] else \
+                    "reviewer" if payload.get("thread_source") == "guardian_review" else "sub-agent"
+                session = Session(payload["session_id"], kind, payload["cwd"])
             # A sub-agent's file goes on with a copy of its parent's session_meta and turns,
             # which is why a turn counts only once it has a call in this file.
             if session is None or tag == "session_meta" or tag not in TAGS:
@@ -140,8 +141,9 @@ def read_session(path: Path) -> Session | None:
 
 
 def read_sessions(codex_home: Path, since: float) -> list[Session]:
-    files = (p for p in (codex_home / "sessions").glob("**/*.jsonl") if p.stat().st_mtime >= since)
-    return [s for p in files if (s := read_session(p)) is not None]
+    # Archiving a thread moves its file to the second directory (seen on 0.177.4).
+    files = (p for folder in ("sessions", "archived_sessions") for p in (codex_home / folder).glob("**/*.jsonl"))
+    return [s for p in files if p.stat().st_mtime >= since and (s := read_session(p)) is not None]
 
 
 def windows(limits: dict | None) -> list[Window]:

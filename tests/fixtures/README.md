@@ -271,7 +271,11 @@ Two `thread/turns/list` calls on a thread that was mid-turn, with one message in
 
 ### `sessions/`
 
-Codex's own session files (`~/.codex/sessions/<date>/rollout-*.jsonl`), cut down to the line types `antiphon usage` reads, with instructions, answers, account ids and paths removed. `reviewed` is a 0.177.4 thread and `reviewer` the approval reviewer that ran inside its turn; `interrupted` (0.177.4) ends in a turn that was interrupted; `older` and `older-subagent` are a 0.160.0 thread and its sub-agent, the first cut to its first three calls. `older-subagent` has its parent's `session_meta` and running turn copied after its own `session_meta`, with new timestamps, and its records carry no `model`, as none did up to 0.172.
+Codex's own session files (`~/.codex/sessions/<date>/rollout-*.jsonl`), cut down to the line types `antiphon usage` reads (the `token_count` events left out repeat the records' figures), with instructions, answers, account ids and paths removed. `reviewed` is a 0.177.4 thread and `reviewer` the approval reviewer that ran inside its turn; `interrupted` (0.177.4) ends in a turn that was interrupted; `older` and `older-subagent` are a 0.160.0 thread and its sub-agent, the first cut to its first three calls. `older-subagent` has its parent's `session_meta` and running turn copied after its own `session_meta`, with new timestamps, and its records carry no `model`, as none did up to 0.172.
+
+### `session-index.jsonl`
+
+Two entries of `~/.codex/session_index.jsonl`, with ids and names replaced by those of the threads in `sessions/`. Codex appends an entry each time a thread is named, so one id can appear several times and the last entry holds.
 
 ### `claude-permission-request.jsonl`
 

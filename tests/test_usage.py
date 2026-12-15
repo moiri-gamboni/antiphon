@@ -76,11 +76,12 @@ def test_only_calls_in_the_range_count():
 
 def test_a_rows_share_of_a_window_is_its_part_of_the_windows_cost():
     limits = json.loads(RATE_LIMITS.read_text().splitlines()[1])["result"]["rateLimits"]
+    limits["primary"]["usedPercent"] = 40
     plan = usage.windows(limits)
     assert [w.name for w in plan] == ["30d"]
     rows, total = usage.tally(read("reviewed", "interrupted", "older"), by("thread"), *EVER, plan)
     parts = {name: usage.shares(row, plan, total.in_window) for name, row in rows.items()}
-    assert parts[REVIEWED]["30d"] + parts[INTERRUPTED]["30d"] == pytest.approx(1)
+    assert parts[REVIEWED]["30d"] + parts[INTERRUPTED]["30d"] == pytest.approx(40)
     assert parts[OLDER]["30d"] == 0  # spent before the window opened
     assert usage.windows(None) == []
 
@@ -102,9 +103,7 @@ def client(tmp_path):
     day.mkdir(parents=True)
     for path in SESSIONS.glob("*.jsonl"):
         shutil.copy(path, day / path.name)
-    (tmp_path / "codex" / "session_index.jsonl").write_text(
-        "".join(json.dumps({"id": i, "thread_name": n, "updated_at": ""}) + "\n"
-                for i, n in ((REVIEWED, "draft"), (REVIEWED, "reviewed"), (OLDER, "older"))))
+    shutil.copy(SESSIONS.parent / "session-index.jsonl", tmp_path / "codex" / "session_index.jsonl")
     (tmp_path / "spawners.jsonl").write_text(
         json.dumps({"t": DAY, "thread_id": REVIEWED, "spawner": "s-1", "name": "planner"}) + "\n")
     return Client(tmp_path, tmp_path / "codex")
@@ -136,6 +135,37 @@ def test_usage_of_one_thread_or_one_spawner_covers_its_whole_history(client, cap
     assert set(rows_of(capsys)) == {"reviewed"}
 
 
+def resumed(client, at: str) -> None:
+    with (client.home / "spawners.jsonl").open("a") as f:
+        f.write(json.dumps({"t": usage._epoch(at), "thread_id": INTERRUPTED, "spawner": "s-2", "name": "checker"}) + "\n")
+
+
+def test_use_from_before_a_thread_was_resumed_is_not_the_resumers(client, capsys):
+    resumed(client, "2026-12-15T11:08:49Z")  # before the last of the thread's three turns
+    assert run(client, *ALL, "--by", "spawner") == 0
+    rows = rows_of(capsys)
+    assert (rows["checker"]["turns"], rows["checker"]["input"]) == (1, 13836)
+    assert run(client, "checker", "--json") == 0
+    [row] = rows_of(capsys).values()
+    assert (row["turns"], row["input"]) == (1, 13836)
+
+
+def test_a_spawner_is_found_by_any_name_it_had(client, capsys):
+    with (client.home / "spawners.jsonl").open("a") as f:
+        f.write(json.dumps({"t": DAY, "thread_id": OLDER, "spawner": "s-1", "name": "renamed"}) + "\n")
+        f.write(json.dumps({"t": DAY, "thread_id": INTERRUPTED, "spawner": "s-1", "name": "renamed"}) + "\n")
+    assert run(client, "planner", "--json") == 0
+    assert set(rows_of(capsys)) == {"reviewed", INTERRUPTED}
+
+
+def test_archived_threads_count(client, capsys):
+    archive = client.home / "codex" / "archived_sessions"
+    archive.mkdir()
+    (client.home / "codex" / "sessions" / "2026" / "12" / "15" / "reviewed.jsonl").rename(archive / "reviewed.jsonl")
+    assert run(client, *ALL) == 0
+    assert "reviewed" in rows_of(capsys)
+
+
 def test_usage_of_an_unknown_target_says_so(client, capsys):
     assert run(client, "nobody") == 2
     assert "nobody" in capsys.readouterr().err
@@ -163,5 +193,15 @@ def test_usage_says_when_finished_sessions_recorded_no_tokens(client, capsys):
 
 
 def test_until_includes_its_day(client, capsys):
-    assert run(client, *ALL, "--until", "2026-10-04") == 0
+    last = usage.day(usage._epoch("2026-10-04T17:56:54Z"))  # in this machine's time zone
+    assert run(client, *ALL, "--until", last) == 0
     assert set(rows_of(capsys)) == {"older"}
+    # Without --since, the days counted back are the ones before --until.
+    assert run(client, "--until", last, "--json") == 0
+    assert set(rows_of(capsys)) == {"older"}
+    assert run(client, "--since", "2026-12-01", "--until", last) == 2
+
+
+def test_an_empty_range_says_there_was_nothing(client, capsys):
+    assert run(client, "--since", "2026-11-01", "--until", "2026-11-02") == 0
+    assert "no Codex use recorded" in capsys.readouterr().out

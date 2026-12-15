@@ -152,16 +152,16 @@ The reverse holds too: a plain `codex` TUI you start is adopted by the bridge wi
 
 ## Seeing what Codex used
 
-`antiphon usage` lists what every Codex session on this machine used in the last seven days, one row per thread: turns, the time they ran, tokens, an estimated cost, and the thread's share of each of the plan's usage windows. `antiphon usage <name>` covers one thread's whole history, and the name or id of the session that started threads covers all of them. `--by` groups by `spawner`, `model`, `day` or `kind` instead, `--since` and `--until` pick the days, and `--json` prints every field.
+`antiphon usage` lists what every Codex session on this machine used in the last seven days, one row per thread: turns, the time they ran, tokens, an estimated cost, and the thread's share of each of the plan's usage windows. `antiphon usage <name>` covers one thread's whole history. With the name or id of a session that started threads, it covers what they did while they worked for that session. `--by` groups by `spawner`, `model`, `day` or `kind` instead, `--since` and `--until` pick the days, and `--json` prints every field.
 
 The numbers come from the session files Codex itself writes under `~/.codex/sessions`, so they include sessions antiphon had no part in and need no setup. How to read them:
 
 - A thread's row includes its sub-agents and the automatic approval reviewer; `--by kind` separates the three. Their time is inside the thread's turns, so it is not added to them.
 - `input` includes the cached part, whose share is the `cached` column, and `output` includes `reasoning`.
-- `cost` is what the tokens come to at OpenAI's [published Codex rates](https://developers.openai.com/codex/pricing) at Standard speed, as they were on 15 December 2026, whenever the tokens were used. On a ChatGPT plan it is a measure for comparing threads, not a bill. A `+` marks a row that includes a model with no published rate, such as the approval reviewer's.
-- `of 5h`, `of 7d` or `of 30d` takes the plan's own figure for that window and splits it by cost over the sessions on this machine. Use on another machine or in the ChatGPT app is in the plan's figure too, so it is spread over your threads here.
-- `spawner` is recorded when a thread is started or resumed through antiphon, in `~/.antiphon/spawners.jsonl`. Threads from before that record existed show `-`.
-- Codex has recorded each call's tokens in this form since version 0.155. Older sessions are left out, and a line under the table says how many.
+- `cost` is what the tokens come to at OpenAI's [published Codex rates](https://developers.openai.com/codex/pricing) at Standard speed, as they were on 15 December 2026, whenever the tokens were used. On a ChatGPT plan it is a measure for comparing threads, not a bill. A `+` marks a row that includes a model antiphon has no rate for, such as the approval reviewer's, whose use is then missing from the cost and from the window share.
+- `of 5h`, `of 7d` or `of 30d` takes the plan's own figure for that window and splits it by cost over the sessions on this machine. Use on another machine or in the ChatGPT app is in the plan's figure too, so it is spread over your threads here. The plan reports whole percentages, so small shares are rough.
+- `spawner` is recorded when a thread is started or resumed through antiphon, in `~/.antiphon/spawners.jsonl`. Use from before then, or before a thread was resumed through antiphon, counts as `(not recorded)`.
+- Codex has recorded each call's tokens in this form since version 0.155. A line under the table counts the sessions that finished a turn without such a record: older ones, and ones whose turn failed before its first model call.
 
 ## Command reference
 

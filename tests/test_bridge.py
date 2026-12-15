@@ -1045,7 +1045,7 @@ def test_status_shows_the_codex_plan_and_a_threads_context(short_tmp):
 
     shown, missing, context = run(body())
     assert shown.startswith("plus plan; 1% of the 30-day window used, resets 2026-12-")
-    assert missing.startswith("not available: ") and "no account" in missing
+    assert missing.startswith("plan usage not available: ") and "no account" in missing
     assert context == "12673 tokens of 258400"
 
 

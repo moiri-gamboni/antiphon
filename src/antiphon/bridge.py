@@ -1387,9 +1387,9 @@ class Bridge:
         that a long history does not hold up the bridge, and works with the daemon away."""
         try:  # a login without a ChatGPT plan has no such limits
             limits = await self.daemon.rate_limits() if self.daemon else None
-            plan = _usage(limits) if limits else None
+            plan = _usage(limits) if limits else "plan usage not available: not connected to the Codex daemon"
         except (DaemonError, TransportClosed, TimeoutError) as e:
-            limits, plan = None, f"not available: {e}"
+            limits, plan = None, f"plan usage not available: {str(e) or 'the Codex daemon did not answer in time'}"
         return {"codex_home": self.codex_home, "limits": limits, "plan": plan}
 
     async def op_ls(self, args: dict, caller: Caller) -> list[dict]:
