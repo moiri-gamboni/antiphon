@@ -2,7 +2,10 @@ import json
 import os
 import re
 import subprocess
+import sys
 from pathlib import Path
+
+import pytest
 
 from antiphon.claude import registry
 
@@ -26,6 +29,12 @@ def write_record(sessions_dir: Path, data: dict) -> Path:
     path = sessions_dir / f"{data['pid']}.json"
     path.write_text(json.dumps(data))
     return path
+
+
+@pytest.fixture
+def linux(monkeypatch):
+    """Process starts read from /proc, which `fake_proc` supplies, whatever the suite runs on."""
+    monkeypatch.setattr(sys, "platform", "linux")
 
 
 def fake_proc(tmp_path: Path, pid: int, stat_line: str = STAT_LINE) -> Path:
@@ -59,12 +68,12 @@ def test_sessions_dir_defaults_to_dot_claude_under_home(monkeypatch, tmp_path):
     assert registry.sessions_dir() == tmp_path / ".claude" / "sessions"
 
 
-def test_proc_start_reads_starttime_after_the_comm_field(tmp_path):
+def test_proc_start_reads_starttime_after_the_comm_field(tmp_path, linux):
     proc = fake_proc(tmp_path, 1001)
     assert registry.proc_start(1001, proc_root=proc) == "3095861"
 
 
-def test_proc_start_survives_parentheses_in_the_command_name(tmp_path):
+def test_proc_start_survives_parentheses_in_the_command_name(tmp_path, linux):
     line = STAT_LINE.replace("(claude)", "(a (weird) name)")
     proc = fake_proc(tmp_path, 1001, line)
     assert registry.proc_start(1001, proc_root=proc) == "3095861"
@@ -96,14 +105,14 @@ def test_live_records_with_no_directory_is_empty(tmp_path):
     assert registry.live_records(tmp_path / "missing") == []
 
 
-def test_pins_ok_accepts_the_captured_record(tmp_path):
+def test_pins_ok_accepts_the_captured_record(tmp_path, linux):
     proc = fake_proc(tmp_path, 1001)
     path = write_record(tmp_path / "sessions", CAPTURED_RECORD)
     record = registry.Record(path, CAPTURED_RECORD)
     assert registry.pins_ok(record, proc_root=proc) == []
 
 
-def test_pins_ok_names_a_missing_socket_path(tmp_path):
+def test_pins_ok_names_a_missing_socket_path(tmp_path, linux):
     proc = fake_proc(tmp_path, 1001)
     data = {k: v for k, v in CAPTURED_RECORD.items() if k != "messagingSocketPath"}
     path = write_record(tmp_path / "sessions", data)
@@ -112,7 +121,7 @@ def test_pins_ok_names_a_missing_socket_path(tmp_path):
     assert "messagingSocketPath" in failures[0] and str(path) in failures[0]
 
 
-def test_pins_ok_names_an_unknown_protocol_number(tmp_path):
+def test_pins_ok_names_an_unknown_protocol_number(tmp_path, linux):
     proc = fake_proc(tmp_path, 1001)
     data = dict(CAPTURED_RECORD, peerProtocol=2)
     path = write_record(tmp_path / "sessions", data)
@@ -121,7 +130,7 @@ def test_pins_ok_names_an_unknown_protocol_number(tmp_path):
     assert "peerProtocol" in failures[0] and "2" in failures[0] and str(path) in failures[0]
 
 
-def test_pins_ok_names_a_process_start_mismatch(tmp_path):
+def test_pins_ok_names_a_process_start_mismatch(tmp_path, linux):
     proc = fake_proc(tmp_path, 1001)
     data = dict(CAPTURED_RECORD, procStart="1")
     path = write_record(tmp_path / "sessions", data)
@@ -130,7 +139,7 @@ def test_pins_ok_names_a_process_start_mismatch(tmp_path):
     assert "procStart" in failures[0] and "3095861" in failures[0] and str(path) in failures[0]
 
 
-def test_pins_ok_names_a_socket_path_not_ending_in_the_pid(tmp_path):
+def test_pins_ok_names_a_socket_path_not_ending_in_the_pid(tmp_path, linux):
     proc = fake_proc(tmp_path, 1001)
     data = dict(CAPTURED_RECORD, messagingSocketPath="/run/user/1000/cc-socks/1002.sock")
     path = write_record(tmp_path / "sessions", data)

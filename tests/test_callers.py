@@ -211,7 +211,6 @@ def test_system_process_table_matches_os_on_linux():
     assert comm
 
 
-@pytest.mark.skipif(sys.platform != "linux", reason="ps availability assumed on this platform's CI")
 def test_ps_process_table_matches_os():
     table = callers._PsProcessTable()
     assert table.parent(os.getpid()) == os.getppid()

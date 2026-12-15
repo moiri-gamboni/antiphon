@@ -15,8 +15,8 @@ def run(coro):
 class Served:
     """An IPC server whose handler records what it saw and answers from a table."""
 
-    def __init__(self, tmp_path):
-        self.path = str(tmp_path / "bridge.sock")
+    def __init__(self, short_tmp):
+        self.path = str(short_tmp / "bridge.sock")
         self.calls: list[tuple[str, dict, int | None]] = []
         self.results: dict[str, object] = {"ping": {"ok": "yes"}}
         self.server = None
@@ -51,9 +51,9 @@ def raw_exchange(path: str, line: bytes) -> list[bytes]:
     return data.split(b"\n")[:-1]
 
 
-def test_a_request_line_yields_exactly_one_reply_line(tmp_path):
+def test_a_request_line_yields_exactly_one_reply_line(short_tmp):
     async def body():
-        async with Served(tmp_path) as s:
+        async with Served(short_tmp) as s:
             request = json.dumps({"v": 1, "op": "ping", "args": {"x": 1}}).encode() + b"\n"
             lines = await asyncio.to_thread(raw_exchange, s.path, request)
             return lines, s.calls
@@ -64,18 +64,18 @@ def test_a_request_line_yields_exactly_one_reply_line(tmp_path):
     assert calls[0][:2] == ("ping", {"x": 1})
 
 
-def test_the_callers_pid_is_read_from_the_socket(tmp_path):
+def test_the_callers_pid_is_read_from_the_socket(short_tmp):
     async def body():
-        async with Served(tmp_path) as s:
+        async with Served(short_tmp) as s:
             await asyncio.to_thread(ipc.call, s.path, "ping", {})
             return s.calls[0][2]
 
     assert run(body()) == os.getpid()
 
 
-def test_unknown_op_is_an_error_reply_of_kind_unknown_op(tmp_path):
+def test_unknown_op_is_an_error_reply_of_kind_unknown_op(short_tmp):
     async def body():
-        async with Served(tmp_path) as s:
+        async with Served(short_tmp) as s:
             with pytest.raises(ipc.IpcError) as info:
                 await asyncio.to_thread(ipc.call, s.path, "nope", {})
             return info.value
@@ -85,9 +85,9 @@ def test_unknown_op_is_an_error_reply_of_kind_unknown_op(tmp_path):
     assert "nope" in error.message
 
 
-def test_version_mismatch_names_both_versions(tmp_path):
+def test_version_mismatch_names_both_versions(short_tmp):
     async def body():
-        async with Served(tmp_path) as s:
+        async with Served(short_tmp) as s:
             request = json.dumps({"v": 7, "op": "ping", "args": {}}).encode() + b"\n"
             [line] = await asyncio.to_thread(raw_exchange, s.path, request)
             return json.loads(line), s.calls
@@ -99,9 +99,9 @@ def test_version_mismatch_names_both_versions(tmp_path):
     assert calls == []
 
 
-def test_a_handler_error_carries_kind_message_and_raw(tmp_path):
+def test_a_handler_error_carries_kind_message_and_raw(short_tmp):
     async def body():
-        async with Served(tmp_path) as s:
+        async with Served(short_tmp) as s:
             with pytest.raises(ipc.IpcError) as info:
                 await asyncio.to_thread(ipc.call, s.path, "boom", {})
             return info.value
@@ -110,9 +110,9 @@ def test_a_handler_error_carries_kind_message_and_raw(tmp_path):
     assert (error.kind, error.message, error.raw) == ("delivery_rejected", "the daemon said no", {"code": -32600})
 
 
-def test_a_handler_exception_is_reported_as_an_internal_error_and_the_server_survives(tmp_path, caplog):
+def test_a_handler_exception_is_reported_as_an_internal_error_and_the_server_survives(short_tmp, caplog):
     async def body():
-        async with Served(tmp_path) as s:
+        async with Served(short_tmp) as s:
             with pytest.raises(ipc.IpcError) as info:
                 await asyncio.to_thread(ipc.call, s.path, "crash", {})
             again = await asyncio.to_thread(ipc.call, s.path, "ping", {})
@@ -125,9 +125,9 @@ def test_a_handler_exception_is_reported_as_an_internal_error_and_the_server_sur
     assert "handler bug" in caplog.text
 
 
-def test_a_client_that_hangs_up_before_the_reply_is_not_an_unhandled_error(tmp_path):
+def test_a_client_that_hangs_up_before_the_reply_is_not_an_unhandled_error(short_tmp):
     async def body():
-        async with Served(tmp_path) as s:
+        async with Served(short_tmp) as s:
             s.results["ping"] = {"blob": "x" * 500_000}  # large enough that the drain must flush
             errors = []
             asyncio.get_running_loop().set_exception_handler(lambda loop, ctx: errors.append(ctx))
@@ -148,9 +148,9 @@ def test_a_client_that_hangs_up_before_the_reply_is_not_an_unhandled_error(tmp_p
     assert healthy
 
 
-def test_a_request_that_is_not_json_gets_a_bad_request_reply(tmp_path):
+def test_a_request_that_is_not_json_gets_a_bad_request_reply(short_tmp):
     async def body():
-        async with Served(tmp_path) as s:
+        async with Served(short_tmp) as s:
             [line] = await asyncio.to_thread(raw_exchange, s.path, b"not json\n")
             return json.loads(line)
 
@@ -159,18 +159,18 @@ def test_a_request_that_is_not_json_gets_a_bad_request_reply(tmp_path):
     assert reply["error"]["kind"] == "bad_request"
 
 
-def test_call_raises_bridge_unreachable_when_nothing_listens(tmp_path):
+def test_call_raises_bridge_unreachable_when_nothing_listens(short_tmp):
     with pytest.raises(ipc.BridgeUnreachable):
-        ipc.call(str(tmp_path / "missing.sock"), "ping", {})
-    stale = tmp_path / "stale.sock"
+        ipc.call(str(short_tmp / "missing.sock"), "ping", {})
+    stale = short_tmp / "stale.sock"
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
         s.bind(str(stale))
     with pytest.raises(ipc.BridgeUnreachable):
         ipc.call(str(stale), "ping", {})
 
 
-def test_call_raises_bridge_unreachable_when_the_server_closes_without_replying(tmp_path):
-    path = str(tmp_path / "bridge.sock")
+def test_call_raises_bridge_unreachable_when_the_server_closes_without_replying(short_tmp):
+    path = str(short_tmp / "bridge.sock")
 
     async def body():
         async def hang_up(reader, writer):
@@ -188,9 +188,9 @@ def test_call_raises_bridge_unreachable_when_the_server_closes_without_replying(
     run(body())
 
 
-def test_a_payload_larger_than_the_default_line_limit_round_trips(tmp_path):
+def test_a_payload_larger_than_the_default_line_limit_round_trips(short_tmp):
     async def body():
-        async with Served(tmp_path) as s:
+        async with Served(short_tmp) as s:
             big = "z" * 500_000  # well past asyncio's 64 KiB default line limit
             s.results["ping"] = {"echo": big}
             result = await asyncio.to_thread(ipc.call, s.path, "ping", {"blob": big})
@@ -201,16 +201,16 @@ def test_a_payload_larger_than_the_default_line_limit_round_trips(tmp_path):
     assert args["blob"] == "z" * 500_000
 
 
-def test_the_socket_is_private_to_the_user(tmp_path):
+def test_the_socket_is_private_to_the_user(short_tmp):
     async def body():
-        async with Served(tmp_path) as s:
+        async with Served(short_tmp) as s:
             return os.stat(s.path).st_mode & 0o777
 
     assert run(body()) == 0o600
 
 
-def test_the_envelope_carries_the_extra_fields_the_server_adds(tmp_path):
-    path = str(tmp_path / "bridge.sock")
+def test_the_envelope_carries_the_extra_fields_the_server_adds(short_tmp):
+    path = str(short_tmp / "bridge.sock")
 
     async def handler(op, args, caller_pid):
         return {"pong": True}

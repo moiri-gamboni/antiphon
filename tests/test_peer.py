@@ -36,11 +36,11 @@ CAPTURED_SENT_IDLE = captured_frames("peer-frames-idle-notice.jsonl", "sent")[0]
 class Child:
     """The peer child as the bridge runs it: a subprocess driven over stdin/stdout."""
 
-    def __init__(self, tmp_path: Path):
-        self.sessions_dir = tmp_path / "cc" / "sessions"
-        self.sock_dir = tmp_path / "socks"
+    def __init__(self, short_tmp: Path):
+        self.sessions_dir = short_tmp / "cc" / "sessions"
+        self.sock_dir = short_tmp / "socks"
         self.sock_dir.mkdir(parents=True, exist_ok=True)
-        env = dict(os.environ, CLAUDE_CONFIG_DIR=str(tmp_path / "cc"), HOME=str(tmp_path))
+        env = dict(os.environ, CLAUDE_CONFIG_DIR=str(short_tmp / "cc"), HOME=str(short_tmp))
         self.proc = subprocess.Popen(
             [sys.executable, "-m", "antiphon.claude.peer"],
             stdin=subprocess.PIPE,
@@ -96,8 +96,8 @@ class Child:
 
 
 @pytest.fixture
-def child(tmp_path):
-    c = Child(tmp_path)
+def child(short_tmp):
+    c = Child(short_tmp)
     yield c
     c.close()
 
@@ -397,12 +397,12 @@ def test_messages_longer_than_the_default_pipe_buffer_pass_both_ways(child, clau
     assert event["text"].startswith(long_text)
 
 
-def test_exit_reaches_every_subscriber_when_the_bridge_and_one_subscriber_are_gone(tmp_path):
-    sessions_dir = tmp_path / "cc" / "sessions"
-    sock_dir = tmp_path / "socks"
+def test_exit_reaches_every_subscriber_when_the_bridge_and_one_subscriber_are_gone(short_tmp):
+    sessions_dir = short_tmp / "cc" / "sessions"
+    sock_dir = short_tmp / "socks"
     sock_dir.mkdir()
     claude = FakeClaude(sessions_dir, sock_dir)
-    env = dict(os.environ, CLAUDE_CONFIG_DIR=str(tmp_path / "cc"), HOME=str(tmp_path))
+    env = dict(os.environ, CLAUDE_CONFIG_DIR=str(short_tmp / "cc"), HOME=str(short_tmp))
     proc = subprocess.Popen(
         [sys.executable, "-m", "antiphon.claude.peer"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env, text=True
     )

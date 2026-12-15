@@ -60,10 +60,10 @@ def test_unmasked_frames_decode_too():
 # --- over a Unix socket ------------------------------------------------------
 
 
-async def with_fake(tmp_path, body):
+async def with_fake(short_tmp, body):
     from fake_daemon import FakeDaemon
 
-    fake = FakeDaemon(tmp_path / "daemon.sock")
+    fake = FakeDaemon(short_tmp / "daemon.sock")
     await fake.start()
     try:
         return await body(fake)
@@ -71,7 +71,7 @@ async def with_fake(tmp_path, body):
         await fake.stop()
 
 
-def test_connect_upgrades_and_exchanges_masked_text_frames(tmp_path):
+def test_connect_upgrades_and_exchanges_masked_text_frames(short_tmp):
     async def body(fake):
         sock = await ws.UnixWebSocket.connect(fake.socket_path)
         await sock.send_text('{"method":"initialized","params":{}}')
@@ -81,13 +81,13 @@ def test_connect_upgrades_and_exchanges_masked_text_frames(tmp_path):
         await sock.close()
         return fake.conn.upgrade_request, fake.conn.frames, text
 
-    upgrade, frames, text = run(with_fake(tmp_path, body))
+    upgrade, frames, text = run(with_fake(short_tmp, body))
     assert upgrade.startswith(b"GET /rpc HTTP/1.1\r\nHost: localhost\r\n")
     assert frames[0] == (ws.OP_TEXT, b'{"method":"initialized","params":{}}')
     assert text == '{"id":1,"result":{}}'
 
 
-def test_ping_is_answered_with_a_pong_and_yields_no_text(tmp_path):
+def test_ping_is_answered_with_a_pong_and_yields_no_text(short_tmp):
     async def body(fake):
         sock = await ws.UnixWebSocket.connect(fake.socket_path)
         await fake.conn.send_frame(ws.OP_PING, b"keepalive")
@@ -96,12 +96,12 @@ def test_ping_is_answered_with_a_pong_and_yields_no_text(tmp_path):
         await sock.close()
         return text, fake.conn.frames
 
-    text, frames = run(with_fake(tmp_path, body))
+    text, frames = run(with_fake(short_tmp, body))
     assert text == '{"method":"turn/completed"}'
     assert (ws.OP_PONG, b"keepalive") in frames
 
 
-def test_close_frame_raises_transport_closed_with_the_reason(tmp_path):
+def test_close_frame_raises_transport_closed_with_the_reason(short_tmp):
     async def body(fake):
         sock = await ws.UnixWebSocket.connect(fake.socket_path)
         await fake.conn.send_frame(ws.OP_CLOSE, b"\x03\xe9going away")
@@ -110,12 +110,12 @@ def test_close_frame_raises_transport_closed_with_the_reason(tmp_path):
         await sock.close()
         return info.value
 
-    error = run(with_fake(tmp_path, body))
+    error = run(with_fake(short_tmp, body))
     assert "going away" in error.reason
     assert error.last_bytes.endswith(b"going away")
 
 
-def test_eof_raises_transport_closed(tmp_path):
+def test_eof_raises_transport_closed(short_tmp):
     async def body(fake):
         sock = await ws.UnixWebSocket.connect(fake.socket_path)
         await fake.conn.send_frame(ws.OP_TEXT, b'{"method":"thread/started"}')
@@ -126,28 +126,30 @@ def test_eof_raises_transport_closed(tmp_path):
         await sock.close()
         return first, info.value
 
-    first, error = run(with_fake(tmp_path, body))
+    first, error = run(with_fake(short_tmp, body))
     assert first == '{"method":"thread/started"}'
     assert "closed" in error.reason
     assert error.last_bytes.endswith(b'{"method":"thread/started"}')
 
 
-def test_connection_reset_raises_transport_closed(tmp_path):
+def test_connection_reset_raises_transport_closed(short_tmp):
     async def body(fake):
         sock = await ws.UnixWebSocket.connect(fake.socket_path)
-        # Data left unread on the server side makes its close a reset rather than an EOF.
+        # Data left unread on the server side makes its close a reset rather than an EOF
+        # on Linux. It has to fit the socket buffer, 8 KiB on macOS: nobody is reading,
+        # so a longer send would wait for ever.
         fake.conn.stop_reading()
-        await sock.send_text("x" * 100_000)
+        await sock.send_text("x" * 1000)
         await asyncio.sleep(0.05)
         fake.conn.abort()
         with pytest.raises(ws.TransportClosed):
             await sock.recv_text()
         await sock.close()
 
-    run(with_fake(tmp_path, body))
+    run(with_fake(short_tmp, body))
 
 
-def test_send_text_after_the_peer_is_gone_raises_transport_closed(tmp_path):
+def test_send_text_after_the_peer_is_gone_raises_transport_closed(short_tmp):
     async def body(fake):
         sock = await ws.UnixWebSocket.connect(fake.socket_path)
         await fake.drop()
@@ -157,4 +159,4 @@ def test_send_text_after_the_peer_is_gone_raises_transport_closed(tmp_path):
                 await sock.send_text("x" * 10_000)
         await sock.close()
 
-    run(with_fake(tmp_path, body))
+    run(with_fake(short_tmp, body))

@@ -38,11 +38,11 @@ async def until(condition, timeout: float = 2):
 class Harness:
     """A fake daemon plus a connected client, with every callback recorded."""
 
-    def __init__(self, tmp_path):
-        self.fake = FakeDaemon(tmp_path / "daemon.sock")
+    def __init__(self, short_tmp):
+        self.fake = FakeDaemon(short_tmp / "daemon.sock")
         self.notifications: list[tuple[str, dict]] = []
         self.server_requests: list[tuple[int, str, dict]] = []
-        self.rawlog = RawLog(tmp_path / "raw.jsonl")
+        self.rawlog = RawLog(short_tmp / "raw.jsonl")
         self.daemon: Daemon | None = None
 
     async def on_notification(self, method, params):
@@ -69,9 +69,9 @@ class Harness:
 # --- connection ---------------------------------------------------------------
 
 
-def test_connect_initializes_with_the_client_capabilities_then_says_initialized(tmp_path):
+def test_connect_initializes_with_the_client_capabilities_then_says_initialized(short_tmp):
     async def body():
-        async with Harness(tmp_path) as h:
+        async with Harness(short_tmp) as h:
             initialize = await h.fake.wait_request("initialize")
             initialized = await h.fake.wait_notification("initialized")
             return initialize, initialized, h.daemon.codex_version
@@ -92,20 +92,20 @@ def test_connect_initializes_with_the_client_capabilities_then_says_initialized(
     assert version == "0.155.1"
 
 
-def test_each_connection_gets_a_higher_epoch(tmp_path):
+def test_each_connection_gets_a_higher_epoch(short_tmp):
     async def body():
-        (tmp_path / "second").mkdir()
-        async with Harness(tmp_path) as first:
-            async with Harness(tmp_path / "second") as second:
+        (short_tmp / "second").mkdir()
+        async with Harness(short_tmp) as first:
+            async with Harness(short_tmp / "second") as second:
                 return first.daemon.epoch, second.daemon.epoch
 
     first, second = run(body())
     assert second > first
 
 
-def test_every_frame_is_raw_logged_in_both_directions(tmp_path):
+def test_every_frame_is_raw_logged_in_both_directions(short_tmp):
     async def body():
-        async with Harness(tmp_path) as h:
+        async with Harness(short_tmp) as h:
             await h.fake.wait_notification("initialized")
             return h.raw_lines()
 
@@ -118,9 +118,9 @@ def test_every_frame_is_raw_logged_in_both_directions(tmp_path):
 # --- requests and routing -----------------------------------------------------
 
 
-def test_request_returns_the_result_correlated_by_id(tmp_path):
+def test_request_returns_the_result_correlated_by_id(short_tmp):
     async def body():
-        async with Harness(tmp_path) as h:
+        async with Harness(short_tmp) as h:
             h.fake.replies["thread/loaded/list"] = {"result": TURNS_LIST.result(2)}
             h.fake.replies["thread/read"] = {"result": SUB_AGENT.result(2, occurrence=1)}
             listed, read = await asyncio.gather(
@@ -134,9 +134,9 @@ def test_request_returns_the_result_correlated_by_id(tmp_path):
     assert read["thread"]["agentNickname"] == "Bernoulli"
 
 
-def test_request_raises_daemon_error_with_the_error_object(tmp_path):
+def test_request_raises_daemon_error_with_the_error_object(short_tmp):
     async def body():
-        async with Harness(tmp_path) as h:
+        async with Harness(short_tmp) as h:
             h.fake.replies["thread/resume"] = {"error": ADOPTION.error(3)}
             with pytest.raises(DaemonError) as info:
                 await h.daemon.request("thread/resume", {"threadId": "01a0c484-5c6d-7d70-b714-4f7111641a9f"})
@@ -149,11 +149,11 @@ def test_request_raises_daemon_error_with_the_error_object(tmp_path):
     assert error.error["message"].startswith("no rollout found for thread id")
 
 
-def test_a_daemon_that_is_shutting_down_reads_as_a_lost_connection(tmp_path):
+def test_a_daemon_that_is_shutting_down_reads_as_a_lost_connection(short_tmp):
     draining = load_fixture("daemon-draining.jsonl")
 
     async def body():
-        async with Harness(tmp_path) as h:
+        async with Harness(short_tmp) as h:
             h.fake.replies["turn/start"] = {"error": draining.error(4)}
             with pytest.raises(TransportClosed, match="shutting down"):
                 await h.daemon.request("turn/start", {})
@@ -161,9 +161,9 @@ def test_a_daemon_that_is_shutting_down_reads_as_a_lost_connection(tmp_path):
     run(body())
 
 
-def test_request_times_out(tmp_path):
+def test_request_times_out(short_tmp):
     async def body():
-        async with Harness(tmp_path) as h:
+        async with Harness(short_tmp) as h:
             h.fake.replies["thread/read"] = lambda params: None  # never answered
             with pytest.raises(TimeoutError):
                 await h.daemon.request("thread/read", {"threadId": "x"}, timeout=0.05)
@@ -171,11 +171,11 @@ def test_request_times_out(tmp_path):
     run(body())
 
 
-def test_notifications_reach_the_handler_with_method_and_params(tmp_path):
+def test_notifications_reach_the_handler_with_method_and_params(short_tmp):
     turn_completed = APPROVAL.notifications("turn/completed")[0]
 
     async def body():
-        async with Harness(tmp_path) as h:
+        async with Harness(short_tmp) as h:
             await h.fake.notify("turn/completed", turn_completed)
             await until(lambda: h.notifications)
             return h.notifications
@@ -183,11 +183,11 @@ def test_notifications_reach_the_handler_with_method_and_params(tmp_path):
     assert run(body()) == [("turn/completed", turn_completed)]
 
 
-def test_a_message_with_id_and_method_is_a_server_request_and_respond_answers_it(tmp_path):
+def test_a_message_with_id_and_method_is_a_server_request_and_respond_answers_it(short_tmp):
     request = APPROVAL.server_requests("item/commandExecution/requestApproval")[0]
 
     async def body():
-        async with Harness(tmp_path) as h:
+        async with Harness(short_tmp) as h:
             request_id = await h.fake.server_request(request["method"], request["params"])
             await until(lambda: h.server_requests)
             await h.daemon.respond(request_id, {"decision": "accept"})
@@ -201,11 +201,11 @@ def test_a_message_with_id_and_method_is_a_server_request_and_respond_answers_it
     assert json.loads(wire) == answer
 
 
-def test_respond_error_answers_a_server_request_with_a_json_rpc_error(tmp_path):
+def test_respond_error_answers_a_server_request_with_a_json_rpc_error(short_tmp):
     request = APPROVAL.server_requests("item/commandExecution/requestApproval")[0]
 
     async def body():
-        async with Harness(tmp_path) as h:
+        async with Harness(short_tmp) as h:
             request_id = await h.fake.server_request(request["method"], request["params"])
             await until(lambda: h.server_requests)
             await h.daemon.respond_error(request_id, -32601, "antiphon does not answer item/commandExecution/requestApproval")
@@ -219,7 +219,7 @@ def test_respond_error_answers_a_server_request_with_a_json_rpc_error(tmp_path):
     }
 
 
-def test_a_raising_notification_handler_is_logged_with_the_raw_frame_and_the_reader_continues(tmp_path, caplog):
+def test_a_raising_notification_handler_is_logged_with_the_raw_frame_and_the_reader_continues(short_tmp, caplog):
     started, completed = APPROVAL.notifications("turn/started")[0], APPROVAL.notifications("turn/completed")[0]
     seen = []
 
@@ -232,7 +232,7 @@ def test_a_raising_notification_handler_is_logged_with_the_raw_frame_and_the_rea
         raise AssertionError("no server request expected")
 
     async def body():
-        fake = FakeDaemon(tmp_path / "daemon.sock")
+        fake = FakeDaemon(short_tmp / "daemon.sock")
         await fake.start()
         d = await Daemon.connect(fake.socket_path, handler, no_server_requests)
         with caplog.at_level(logging.ERROR, logger="antiphon.codex.daemon"):
@@ -248,7 +248,7 @@ def test_a_raising_notification_handler_is_logged_with_the_raw_frame_and_the_rea
     assert '"method": "turn/started"' in record.getMessage()
 
 
-def test_a_raising_server_request_handler_answers_the_request_with_an_error(tmp_path):
+def test_a_raising_server_request_handler_answers_the_request_with_an_error(short_tmp):
     request = APPROVAL.server_requests("item/commandExecution/requestApproval")[0]
 
     async def on_server_request(request_id, method, params):
@@ -258,7 +258,7 @@ def test_a_raising_server_request_handler_answers_the_request_with_an_error(tmp_
         raise AssertionError("no notification expected")
 
     async def body():
-        fake = FakeDaemon(tmp_path / "daemon.sock")
+        fake = FakeDaemon(short_tmp / "daemon.sock")
         await fake.start()
         d = await Daemon.connect(fake.socket_path, no_notifications, on_server_request)
         request_id = await fake.server_request(request["method"], request["params"])
@@ -272,9 +272,9 @@ def test_a_raising_server_request_handler_answers_the_request_with_an_error(tmp_
     assert "handler bug" in answer["error"]["message"]
 
 
-def test_dropped_connection_fails_pending_requests_and_marks_the_daemon_closed(tmp_path):
+def test_dropped_connection_fails_pending_requests_and_marks_the_daemon_closed(short_tmp):
     async def body():
-        async with Harness(tmp_path) as h:
+        async with Harness(short_tmp) as h:
             h.fake.replies["thread/read"] = lambda params: None
             pending = asyncio.ensure_future(h.daemon.request("thread/read", {"threadId": "x"}))
             await h.fake.wait_request("thread/read")
@@ -288,9 +288,9 @@ def test_dropped_connection_fails_pending_requests_and_marks_the_daemon_closed(t
     assert isinstance(reason, TransportClosed)
 
 
-def test_a_request_after_the_connection_dropped_raises_transport_closed(tmp_path):
+def test_a_request_after_the_connection_dropped_raises_transport_closed(short_tmp):
     async def body():
-        async with Harness(tmp_path) as h:
+        async with Harness(short_tmp) as h:
             await h.fake.drop()
             await asyncio.wait_for(h.daemon.closed.wait(), 2)
             with pytest.raises(TransportClosed):
@@ -299,9 +299,9 @@ def test_a_request_after_the_connection_dropped_raises_transport_closed(tmp_path
     run(body())
 
 
-def test_a_malformed_frame_from_the_daemon_ends_the_connection_loudly(tmp_path, caplog):
+def test_a_malformed_frame_from_the_daemon_ends_the_connection_loudly(short_tmp, caplog):
     async def body():
-        async with Harness(tmp_path) as h:
+        async with Harness(short_tmp) as h:
             h.fake.replies["thread/read"] = lambda params: None
             pending = asyncio.ensure_future(h.daemon.request("thread/read", {"threadId": "x"}))
             await h.fake.wait_request("thread/read")
@@ -317,7 +317,7 @@ def test_a_malformed_frame_from_the_daemon_ends_the_connection_loudly(tmp_path, 
     assert any("not json" in r.getMessage() for r in caplog.records)
 
 
-def test_a_handler_can_make_requests_and_get_their_replies(tmp_path):
+def test_a_handler_can_make_requests_and_get_their_replies(short_tmp):
     read_results = []
 
     class Bridge(Harness):
@@ -325,7 +325,7 @@ def test_a_handler_can_make_requests_and_get_their_replies(tmp_path):
             read_results.append(await self.daemon.thread_read(params["threadId"]))
 
     async def body():
-        async with Bridge(tmp_path) as h:
+        async with Bridge(short_tmp) as h:
             h.fake.replies["thread/read"] = {"result": SUB_AGENT.result(2, occurrence=1)}
             await h.fake.notify("thread/status/changed", {"threadId": "t1", "status": {"type": "idle"}})
             await asyncio.wait_for(h.fake.wait_request("thread/read"), 1)
@@ -335,7 +335,7 @@ def test_a_handler_can_make_requests_and_get_their_replies(tmp_path):
     assert read_results[0]["thread"]["agentNickname"] == "Bernoulli"
 
 
-def test_notifications_are_handled_in_arrival_order_even_when_a_handler_waits(tmp_path):
+def test_notifications_are_handled_in_arrival_order_even_when_a_handler_waits(short_tmp):
     order = []
 
     class Bridge(Harness):
@@ -345,7 +345,7 @@ def test_notifications_are_handled_in_arrival_order_even_when_a_handler_waits(tm
             order.append(method)
 
     async def body():
-        async with Bridge(tmp_path) as h:
+        async with Bridge(short_tmp) as h:
             await h.fake.notify("turn/started", {})
             await h.fake.notify("turn/completed", {})
             await until(lambda: len(order) == 2)
@@ -354,9 +354,9 @@ def test_notifications_are_handled_in_arrival_order_even_when_a_handler_waits(tm
     assert order == ["turn/started", "turn/completed"]
 
 
-def test_a_failed_initialize_raises_and_releases_the_connection(tmp_path):
+def test_a_failed_initialize_raises_and_releases_the_connection(short_tmp):
     async def body():
-        fake = FakeDaemon(tmp_path / "daemon.sock")
+        fake = FakeDaemon(short_tmp / "daemon.sock")
         fake.replies["initialize"] = {"error": {"code": -32600, "message": "unsupported client"}}
         await fake.start()
         try:
@@ -390,9 +390,9 @@ def turns_list(*turns):
     return {"result": {"data": list(turns), "nextCursor": None, "backwardsCursor": None}}
 
 
-def test_thread_start_sends_the_headless_thread_parameters_then_names_the_thread(tmp_path):
+def test_thread_start_sends_the_headless_thread_parameters_then_names_the_thread(short_tmp):
     async def body():
-        async with Harness(tmp_path) as h:
+        async with Harness(short_tmp) as h:
             h.fake.replies["thread/start"] = {"result": THREAD_START.result(2)}
             h.fake.replies["thread/name/set"] = {"result": {}}
             result = await h.daemon.thread_start("/tmp/work", "helper", read_only=False, model=None)
@@ -413,9 +413,9 @@ def test_thread_start_sends_the_headless_thread_parameters_then_names_the_thread
     assert name_params == {"threadId": THREAD_ID, "name": "helper"}
 
 
-def test_thread_start_keeps_the_thread_when_naming_it_fails(tmp_path):
+def test_thread_start_keeps_the_thread_when_naming_it_fails(short_tmp):
     async def body():
-        async with Harness(tmp_path) as h:
+        async with Harness(short_tmp) as h:
             h.fake.replies["thread/start"] = {"result": THREAD_START.result(2)}
             h.fake.replies["thread/name/set"] = {"error": {"code": -32600, "message": "bad name"}}
             return await h.daemon.thread_start("/tmp/work", "helper", read_only=False, model=None)
@@ -424,9 +424,9 @@ def test_thread_start_keeps_the_thread_when_naming_it_fails(tmp_path):
     assert result["thread"]["id"] == THREAD_ID
 
 
-def test_thread_start_read_only_model_and_parent_review_map_to_their_parameters(tmp_path):
+def test_thread_start_read_only_model_and_parent_review_map_to_their_parameters(short_tmp):
     async def body():
-        async with Harness(tmp_path) as h:
+        async with Harness(short_tmp) as h:
             h.fake.replies["thread/start"] = {"result": THREAD_START.result(2)}
             h.fake.replies["thread/name/set"] = {"result": {}}
             await h.daemon.thread_start("/tmp/work", "helper", read_only=True, model="gpt-5.6-terra", review_by_parent=True)
@@ -443,9 +443,9 @@ def test_developer_instructions_put_the_starters_text_after_antiphons_own():
     assert daemon_mod.developer_instructions("Be brief.") == daemon_mod.HEADLESS_INSTRUCTIONS + "\n\nBe brief."
 
 
-def test_thread_start_sends_the_instructions_it_is_given(tmp_path):
+def test_thread_start_sends_the_instructions_it_is_given(short_tmp):
     async def body():
-        async with Harness(tmp_path) as h:
+        async with Harness(short_tmp) as h:
             h.fake.replies["thread/start"] = {"result": THREAD_START.result(2)}
             h.fake.replies["thread/name/set"] = {"result": {}}
             await h.daemon.thread_start("/tmp/work", "helper", read_only=True, model=None, instructions="custom")
@@ -454,11 +454,11 @@ def test_thread_start_sends_the_instructions_it_is_given(tmp_path):
     assert run(body())["developerInstructions"] == "custom"
 
 
-def test_thread_resume_carries_instructions_only_when_given(tmp_path):
+def test_thread_resume_carries_instructions_only_when_given(short_tmp):
     resume = load_fixture("daemon-restart.jsonl")
 
     async def body():
-        async with Harness(tmp_path) as h:
+        async with Harness(short_tmp) as h:
             h.fake.replies["thread/resume"] = {"result": resume.result(2)}
             await h.daemon.thread_resume(THREAD_ID)
             await h.daemon.thread_resume(THREAD_ID, "custom")
@@ -469,9 +469,9 @@ def test_thread_resume_carries_instructions_only_when_given(tmp_path):
                             "config": {"features.omit_skill_descriptions": False}}]
 
 
-def test_turn_start_sends_the_effort_only_when_given(tmp_path):
+def test_turn_start_sends_the_effort_only_when_given(short_tmp):
     async def body():
-        async with Harness(tmp_path) as h:
+        async with Harness(short_tmp) as h:
             h.fake.replies["turn/start"] = {"result": TURN_STARTED}
             await h.daemon.turn_start(THREAD_ID, "first", None, "c1", effort="high")
             await h.daemon.turn_start(THREAD_ID, "second", None, "c2")
@@ -482,9 +482,9 @@ def test_turn_start_sends_the_effort_only_when_given(tmp_path):
     assert "effort" not in second
 
 
-def test_turn_start_builds_the_input_and_optional_sandbox_policy(tmp_path):
+def test_turn_start_builds_the_input_and_optional_sandbox_policy(short_tmp):
     async def body():
-        async with Harness(tmp_path) as h:
+        async with Harness(short_tmp) as h:
             h.fake.replies["turn/start"] = {"result": TURN_STARTED}
             plain = await h.daemon.turn_start(THREAD_ID, "hello", None, "c1")
             await h.daemon.turn_start(THREAD_ID, "hello", {"type": "workspaceWrite", "networkAccess": False}, "c2")
@@ -496,9 +496,9 @@ def test_turn_start_builds_the_input_and_optional_sandbox_policy(tmp_path):
     assert sandboxed["sandboxPolicy"] == {"type": "workspaceWrite", "networkAccess": False}
 
 
-def test_active_turn_reads_the_latest_turn_and_reports_it_only_while_in_progress(tmp_path):
+def test_active_turn_reads_the_latest_turn_and_reports_it_only_while_in_progress(short_tmp):
     async def body():
-        async with Harness(tmp_path) as h:
+        async with Harness(short_tmp) as h:
             h.fake.replies["thread/turns/list"] = [turns_list(COMPLETED_TURN), turns_list(TURN_STARTED["turn"]), turns_list()]
             return (
                 await h.daemon.active_turn(THREAD_ID),
@@ -529,9 +529,9 @@ def test_active_turn_reads_the_latest_turn_and_reports_it_only_while_in_progress
          {"threadId": "t1", "event": {"id": "r1", "status": "denied"}}),
     ],
 )
-def test_thread_verbs_send_their_method_and_parameters(tmp_path, call, method, params):
+def test_thread_verbs_send_their_method_and_parameters(short_tmp, call, method, params):
     async def body():
-        async with Harness(tmp_path) as h:
+        async with Harness(short_tmp) as h:
             h.fake.replies[method] = {"result": {"data": [], "nextCursor": None}}
             await call(h.daemon)
             return h.fake.received(method)[0]["params"]
@@ -539,22 +539,22 @@ def test_thread_verbs_send_their_method_and_parameters(tmp_path, call, method, p
     assert run(body()) == params
 
 
-def test_loaded_list_returns_the_thread_ids(tmp_path):
+def test_loaded_list_returns_the_thread_ids(short_tmp):
     restart = load_fixture("daemon-restart.jsonl")
 
     async def body():
-        async with Harness(tmp_path) as h:
+        async with Harness(short_tmp) as h:
             h.fake.replies["thread/loaded/list"] = {"result": restart.result(5)}
             return await h.daemon.loaded_list()
 
     assert run(body()) == ["01a0c399-780c-73f3-9209-e09112a796a0"]
 
 
-def test_guardian_override_sends_the_captured_event_shape(tmp_path):
+def test_guardian_override_sends_the_captured_event_shape(short_tmp):
     sent = next(m for m in GUARDIAN.sent if m["method"] == "thread/approveGuardianDeniedAction")
 
     async def body():
-        async with Harness(tmp_path) as h:
+        async with Harness(short_tmp) as h:
             h.fake.replies["thread/approveGuardianDeniedAction"] = {"result": GUARDIAN.result(4)}
             result = await h.daemon.approve_guardian_denied(sent["params"]["threadId"], sent["params"]["event"])
             return result, h.fake.received("thread/approveGuardianDeniedAction")[0]["params"]
@@ -567,9 +567,9 @@ def test_guardian_override_sends_the_captured_event_shape(tmp_path):
 # --- deliver ------------------------------------------------------------------
 
 
-def deliver_with(tmp_path, replies):
+def deliver_with(short_tmp, replies):
     async def body():
-        async with Harness(tmp_path) as h:
+        async with Harness(short_tmp) as h:
             h.fake.replies.update(replies)
             delivery = await deliver(h.daemon, THREAD_ID, "carry on", None)
             methods = [r["method"] for r in h.fake.requests if r["method"] != "initialize"]
@@ -579,8 +579,8 @@ def deliver_with(tmp_path, replies):
     return run(body())
 
 
-def test_deliver_starts_a_turn_on_an_idle_thread(tmp_path):
-    delivery, methods, rungs, requests = deliver_with(tmp_path, {
+def test_deliver_starts_a_turn_on_an_idle_thread(short_tmp):
+    delivery, methods, rungs, requests = deliver_with(short_tmp, {
         "thread/turns/list": turns_list(COMPLETED_TURN),
         "turn/start": {"result": TURN_STARTED},
     })
@@ -592,11 +592,11 @@ def test_deliver_starts_a_turn_on_an_idle_thread(tmp_path):
     assert rungs == []
 
 
-def test_deliver_starts_the_first_turn_of_a_thread_that_has_none_yet(tmp_path):
+def test_deliver_starts_the_first_turn_of_a_thread_that_has_none_yet(short_tmp):
     # A thread created by thread/start has no rollout file until its first turn, and
     # asking for its turns fails. It plainly has no turn in progress, so the delivery
     # is a plain start: this is the path every freshly started thread takes.
-    delivery, methods, rungs, _ = deliver_with(tmp_path, {
+    delivery, methods, rungs, _ = deliver_with(short_tmp, {
         "thread/turns/list": {"error": NO_TURNS_YET},
         "turn/start": {"result": TURN_STARTED},
     })
@@ -605,8 +605,8 @@ def test_deliver_starts_the_first_turn_of_a_thread_that_has_none_yet(tmp_path):
     assert [r["rung"] for r in rungs] == ["no-turns-yet"]
 
 
-def test_deliver_steers_an_active_turn(tmp_path):
-    delivery, methods, rungs, requests = deliver_with(tmp_path, {
+def test_deliver_steers_an_active_turn(short_tmp):
+    delivery, methods, rungs, requests = deliver_with(short_tmp, {
         "thread/turns/list": turns_list(TURN_STARTED["turn"]),
         "turn/steer": {"result": STEERED},
     })
@@ -616,8 +616,8 @@ def test_deliver_steers_an_active_turn(tmp_path):
     assert rungs == []
 
 
-def test_deliver_starts_a_turn_when_the_steer_is_refused(tmp_path):
-    delivery, methods, rungs, _ = deliver_with(tmp_path, {
+def test_deliver_starts_a_turn_when_the_steer_is_refused(short_tmp):
+    delivery, methods, rungs, _ = deliver_with(short_tmp, {
         "thread/turns/list": turns_list(TURN_STARTED["turn"]),
         "turn/steer": {"error": {"code": -32600, "message": "turn ended"}},
         "turn/start": {"result": TURN_STARTED},
@@ -627,9 +627,9 @@ def test_deliver_starts_a_turn_when_the_steer_is_refused(tmp_path):
     assert [r["rung"] for r in rungs] == ["steer-refused"]
 
 
-def test_deliver_resumes_a_thread_the_daemon_has_not_loaded_then_retries_once(tmp_path):
+def test_deliver_resumes_a_thread_the_daemon_has_not_loaded_then_retries_once(short_tmp):
     resume = load_fixture("daemon-restart.jsonl")
-    delivery, methods, rungs, _ = deliver_with(tmp_path, {
+    delivery, methods, rungs, _ = deliver_with(short_tmp, {
         "thread/turns/list": [{"error": NOT_LOADED}, turns_list(COMPLETED_TURN)],
         "thread/resume": {"result": resume.result(2)},
         "turn/start": {"result": TURN_STARTED},
@@ -639,11 +639,11 @@ def test_deliver_resumes_a_thread_the_daemon_has_not_loaded_then_retries_once(tm
     assert [r["rung"] for r in rungs] == ["not-loaded"]
 
 
-def test_deliver_resumes_an_unloaded_thread_with_the_instructions_it_was_given(tmp_path):
+def test_deliver_resumes_an_unloaded_thread_with_the_instructions_it_was_given(short_tmp):
     resume = load_fixture("daemon-restart.jsonl")
 
     async def body():
-        async with Harness(tmp_path) as h:
+        async with Harness(short_tmp) as h:
             h.fake.replies.update({
                 "thread/turns/list": [{"error": NOT_LOADED}, turns_list(COMPLETED_TURN)],
                 "thread/resume": {"result": resume.result(2)},
@@ -656,9 +656,9 @@ def test_deliver_resumes_an_unloaded_thread_with_the_instructions_it_was_given(t
                            "config": daemon_mod.THREAD_CONFIG}
 
 
-def test_deliver_resumes_when_turn_start_reports_the_thread_not_found(tmp_path):
+def test_deliver_resumes_when_turn_start_reports_the_thread_not_found(short_tmp):
     resume = load_fixture("daemon-restart.jsonl")
-    delivery, methods, rungs, _ = deliver_with(tmp_path, {
+    delivery, methods, rungs, _ = deliver_with(short_tmp, {
         "thread/turns/list": turns_list(COMPLETED_TURN),
         "turn/start": [{"error": NOT_FOUND}, {"result": TURN_STARTED}],
         "thread/resume": {"result": resume.result(2)},
@@ -668,21 +668,21 @@ def test_deliver_resumes_when_turn_start_reports_the_thread_not_found(tmp_path):
     assert [r["rung"] for r in rungs] == ["not-loaded"]
 
 
-def test_deliver_gives_up_when_the_resume_itself_fails(tmp_path):
+def test_deliver_gives_up_when_the_resume_itself_fails(short_tmp):
     with pytest.raises(DaemonError) as info:
-        deliver_with(tmp_path, {
+        deliver_with(short_tmp, {
             "thread/turns/list": {"error": NOT_LOADED},
             "thread/resume": {"error": NO_ROLLOUT},
         })
     assert info.value.method == "thread/resume"
 
 
-def test_deliver_loses_nothing_when_a_turn_starts_between_the_read_and_the_start(tmp_path):
+def test_deliver_loses_nothing_when_a_turn_starts_between_the_read_and_the_start(short_tmp):
     # The daemon does not refuse a turn/start while one is running: it puts the text
     # into the running turn and answers with that turn, so this race costs a message
     # nothing and needs no rung of its own (turn-on-a-busy-thread.jsonl).
     running = BUSY_THREAD.result(4)
-    delivery, methods, rungs, _ = deliver_with(tmp_path, {
+    delivery, methods, rungs, _ = deliver_with(short_tmp, {
         "thread/turns/list": turns_list(COMPLETED_TURN),
         "turn/start": {"result": running},
     })
@@ -691,9 +691,9 @@ def test_deliver_loses_nothing_when_a_turn_starts_between_the_read_and_the_start
     assert rungs == []
 
 
-def test_deliver_raises_when_the_turn_start_fails_for_another_reason(tmp_path):
+def test_deliver_raises_when_the_turn_start_fails_for_another_reason(short_tmp):
     with pytest.raises(DaemonError) as info:
-        deliver_with(tmp_path, {
+        deliver_with(short_tmp, {
             "thread/turns/list": turns_list(COMPLETED_TURN),
             "turn/start": {"error": {"code": -32600, "message": "direct app-server input is not allowed for multi-agent v2 sub-agents"}},
         })
@@ -722,41 +722,41 @@ def stub_run(monkeypatch, returncode=0, stdout=START_OUTPUT, stderr=""):
     return calls
 
 
-def test_ensure_running_starts_the_daemon_when_the_socket_is_missing(tmp_path, monkeypatch):
+def test_ensure_running_starts_the_daemon_when_the_socket_is_missing(short_tmp, monkeypatch):
     calls = stub_run(monkeypatch)
-    path = ensure_running(str(tmp_path))
-    assert path == str(tmp_path / "app-server-control" / "app-server-control.sock")
+    path = ensure_running(str(short_tmp))
+    assert path == str(short_tmp / "app-server-control" / "app-server-control.sock")
     assert [c[0] for c in calls] == [["codex", "app-server", "daemon", "start"]]
 
 
-def test_ensure_running_starts_the_daemon_in_the_home_directory_not_the_callers(tmp_path, monkeypatch):
+def test_ensure_running_starts_the_daemon_in_the_home_directory_not_the_callers(short_tmp, monkeypatch):
     # The daemon keeps the directory it was started in for its whole life, and once
     # that directory is removed every thread/start fails with "failed to load
     # configuration: No such file or directory".
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("HOME", str(short_tmp / "home"))
     calls = stub_run(monkeypatch)
-    ensure_running(str(tmp_path))
-    assert calls[0][1]["cwd"] == str(tmp_path / "home")
+    ensure_running(str(short_tmp))
+    assert calls[0][1]["cwd"] == str(short_tmp / "home")
 
 
-def test_ensure_running_starts_the_daemon_when_the_socket_refuses(tmp_path, monkeypatch):
-    stale = tmp_path / "app-server-control" / "app-server-control.sock"
+def test_ensure_running_starts_the_daemon_when_the_socket_refuses(short_tmp, monkeypatch):
+    stale = short_tmp / "app-server-control" / "app-server-control.sock"
     stale.parent.mkdir()
     stale.write_text("")
     calls = stub_run(monkeypatch)
-    ensure_running(str(tmp_path))
+    ensure_running(str(short_tmp))
     assert len(calls) == 1
 
 
-def test_ensure_running_leaves_a_listening_daemon_alone(tmp_path, monkeypatch):
+def test_ensure_running_leaves_a_listening_daemon_alone(short_tmp, monkeypatch):
     calls = stub_run(monkeypatch)
 
     async def body():
-        fake = FakeDaemon(tmp_path / "app-server-control" / "app-server-control.sock")
-        (tmp_path / "app-server-control").mkdir()
+        fake = FakeDaemon(short_tmp / "app-server-control" / "app-server-control.sock")
+        (short_tmp / "app-server-control").mkdir()
         await fake.start()
         try:
-            result = await asyncio.to_thread(ensure_running, str(tmp_path))
+            result = await asyncio.to_thread(ensure_running, str(short_tmp))
             # Let the fake finish accepting and releasing the probe connection
             # before the server goes away, or that socket leaks a warning.
             await until(lambda: fake.connections)
@@ -765,23 +765,23 @@ def test_ensure_running_leaves_a_listening_daemon_alone(tmp_path, monkeypatch):
         finally:
             await fake.stop()
 
-    assert run(body()) == str(tmp_path / "app-server-control" / "app-server-control.sock")
+    assert run(body()) == str(short_tmp / "app-server-control" / "app-server-control.sock")
     assert calls == []
 
 
-def test_ensure_running_raises_with_the_command_output_when_the_start_fails(tmp_path, monkeypatch):
+def test_ensure_running_raises_with_the_command_output_when_the_start_fails(short_tmp, monkeypatch):
     stub_run(monkeypatch, returncode=1, stdout="", stderr="error: codex not logged in\n")
     with pytest.raises(DaemonUnavailable) as info:
-        ensure_running(str(tmp_path))
+        ensure_running(str(short_tmp))
     assert info.value.rc == 1
     assert info.value.stdout == ""
     assert info.value.stderr == "error: codex not logged in\n"
 
 
-def test_ensure_running_logs_the_command_and_its_output(tmp_path, monkeypatch):
+def test_ensure_running_logs_the_command_and_its_output(short_tmp, monkeypatch):
     stub_run(monkeypatch)
-    rawlog = RawLog(tmp_path / "raw.jsonl")
-    ensure_running(str(tmp_path), rawlog=rawlog)
+    rawlog = RawLog(short_tmp / "raw.jsonl")
+    ensure_running(str(short_tmp), rawlog=rawlog)
     lines = [json.loads(line) for line in rawlog.path.read_text().splitlines()]
     assert lines[0]["dir"] == "out" and lines[0]["boundary"] == "codex-cli"
     assert lines[0]["data"] == ["codex", "app-server", "daemon", "start"]

@@ -684,12 +684,14 @@ def test_every_op_carries_the_callers_claimed_thread(rig, monkeypatch, capsys):
 def test_a_codex_caller_is_refused_by_the_cli_with_exit_2(rig):
     assert rig.run_subprocess("start", "-n", "helper", "-C", str(rig.tmp)).returncode == 0
     # The bridge classifies callers by the command name of their ancestors: a shell
-    # copied to a file named `codex` makes the CLI it runs a Codex caller.
+    # copied to a file named `codex` makes the CLI it runs a Codex caller. It has to stay
+    # that process: macOS's /bin/sh starts another shell in its own place, and bash does
+    # the same with the last command of a `-c` string.
     codex = rig.tmp / "codexbin" / "codex"
     codex.parent.mkdir()
-    codex.write_bytes(Path(os.path.realpath("/bin/sh")).read_bytes())
+    codex.write_bytes(Path(os.path.realpath("/bin/bash")).read_bytes())
     codex.chmod(0o755)
-    done = subprocess.run([str(codex), "-c", f"{sys.executable} -m antiphon stop helper"], capture_output=True, text=True)
+    done = subprocess.run([str(codex), "-c", f"{sys.executable} -m antiphon stop helper; exit $?"], capture_output=True, text=True)
     assert done.returncode == 2, done.stderr
     assert "codex caller" in done.stderr and "may not stop" in done.stderr
     assert rig.run_subprocess("stop", "helper").returncode == 0
