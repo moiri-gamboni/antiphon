@@ -150,6 +150,26 @@ def test_use_from_before_a_thread_was_resumed_is_not_the_resumers(client, capsys
     assert (row["turns"], row["input"]) == (1, 13836)
 
 
+def test_a_codex_threads_use_comes_with_that_of_the_threads_it_started(client, capsys):
+    with (client.home / "spawners.jsonl").open("a") as f:
+        f.write(json.dumps({"t": DAY, "thread_id": INTERRUPTED, "spawner": REVIEWED, "name": "reviewed"}) + "\n")
+    assert run(client, "reviewed", "--json") == 0
+    assert set(rows_of(capsys)) == {"reviewed", INTERRUPTED}
+
+
+def test_an_id_prefix_that_fits_several_threads_is_refused(client, capsys):
+    assert run(client, "0000") == 2
+    assert "matches 3 threads" in capsys.readouterr().err
+
+
+def test_the_last_spawner_before_a_call_is_the_one_it_worked_for(client, capsys):
+    resumed(client, "2026-12-15T11:00:00Z")
+    with (client.home / "spawners.jsonl").open("a") as f:
+        f.write(json.dumps({"t": usage._epoch("2026-12-15T11:01:00Z"), "thread_id": INTERRUPTED, "spawner": "s-3", "name": "third"}) + "\n")
+    assert run(client, *ALL, "--by", "spawner") == 0
+    assert set(rows_of(capsys)) == {"planner", "third", "(not recorded)"}
+
+
 def test_a_spawner_is_found_by_any_name_it_had(client, capsys):
     with (client.home / "spawners.jsonl").open("a") as f:
         f.write(json.dumps({"t": DAY, "thread_id": OLDER, "spawner": "s-1", "name": "renamed"}) + "\n")

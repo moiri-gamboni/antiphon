@@ -67,7 +67,7 @@ The thread has continued without it. Reply with: antiphon approve a1b2c3   or   
 
 To decide a thread's escalations yourself, start it `--review-by-parent`. There is no automatic reviewer then: each escalation blocks the turn until you answer, `approve` runs the command, and `deny` refuses it and leaves the turn running so the thread can be told why. Waiting never cancels a request, not even across a dropped daemon connection; the spawner is reminded once after ten minutes.
 
-While an escalation is unanswered, `antiphon ls` shows `denied <token> <age>`, `approval <token> <age>` or `hook <token> <age>` in place of the thread's status, and `antiphon status <name>` lists it under `pending`. The session or thread that spawned the thread may answer it, and so may any Claude Code session and a human at a terminal; a session started with `start --claude` answers only for threads it started itself, so it cannot approve its own held calls. A Codex TUI that a human started keeps its own approvals: the TUI answers them, the bridge never does.
+While an escalation is unanswered, `antiphon ls` shows `denied <token> <age>`, `approval <token> <age>` or `hook <token> <age>` in place of the thread's status, and `antiphon status <name>` lists it under `pending`. The session or thread that spawned the thread may answer it, and so may any Claude Code session and a human at a terminal; a session started with `start --claude` answers only for threads it started itself, so it cannot simply approve its own held calls. That check goes by process ancestry (see [Trust model](#trust-model)): an `antiphon approve` the session detaches from itself looks like a human's, so keep `Bash` gated when that matters. A Codex TUI that a human started keeps its own approvals: the TUI answers them, the bridge never does.
 
 ### A permission prompt for approvals
 
@@ -152,7 +152,7 @@ The reverse holds too: a plain `codex` TUI you start is adopted by the bridge wi
 
 ## Seeing what Codex used
 
-`antiphon usage` lists what every Codex session on this machine used in the last seven days, one row per thread: turns, the time they ran, tokens, an estimated cost, and the thread's share of each of the plan's usage windows. `antiphon usage <name>` covers one thread's whole history. With the name or id of a session that started threads, it covers what they did while they worked for that session. `--by` groups by `spawner`, `model`, `day` or `kind` instead, `--since` and `--until` pick the days, and `--json` prints every field.
+`antiphon usage` lists what every Codex session on this machine used in the last seven days, one row per thread: turns, the time they ran, tokens, an estimated cost, and the thread's share of each of the plan's usage windows. `antiphon usage <name>` covers one thread's whole history. With the name or id of a session that started threads, it covers what they did while they worked for that session; for a Codex thread that started others, its own use and theirs. `--by` groups by `spawner`, `model`, `day` or `kind` instead, `--since` and `--until` pick the days, and `--json` prints every field.
 
 The numbers come from the session files Codex itself writes under `~/.codex/sessions`, archived ones included, so they include sessions antiphon had no part in and need no setup. How to read them:
 

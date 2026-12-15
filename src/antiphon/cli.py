@@ -335,14 +335,21 @@ def verb_usage(args, client: Client) -> int:
         return next((s for s in reversed(spawners.get(session.root, [])) if s["t"] <= at), None)
 
     if args.target:
-        found = [s for s in sessions if s.root.startswith(args.target) or name(s) == args.target]
-        if not found:
-            # A session may have been renamed between two starts; its id is the same in both.
-            ids = {s["spawner"] for records in spawners.values() for s in records if args.target in (s["spawner"], s["name"])}
-            for session in sessions:
-                calls = [c for c in session.calls if (who := spawner(session, c.at)) and who["spawner"] in ids]
-                if calls:
-                    found.append(replace(session, calls=calls))
+        roots = {s.root for s in sessions if args.target in (s.root, name(s))}
+        if not roots:
+            roots = {s.root for s in sessions if s.root.startswith(args.target)}
+            if len(roots) > 1:
+                print(f"antiphon: {args.target!r} matches {len(roots)} threads; give more of the id", file=sys.stderr)
+                return 2
+        # A session may have been renamed between two starts; its id is the same in both.
+        ids = roots | {s["spawner"] for records in spawners.values() for s in records if args.target in (s["spawner"], s["name"])}
+        found = []
+        for session in sessions:
+            calls = session.calls
+            if session.root not in roots:
+                calls = [c for c in calls if (who := spawner(session, c.at)) and who["spawner"] in ids]
+            if calls or session.root in roots:
+                found.append(replace(session, calls=calls))
         if not found:
             print(f"antiphon: no Codex use recorded for {args.target!r}: not a thread's name or id, nor the name or id of a session "
                   "that started one through antiphon", file=sys.stderr)

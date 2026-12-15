@@ -26,8 +26,8 @@ Codex source and therefore absent: `prompt_id`, `scratchpad_dir`, `effort`, and
 
 Output mapping (Claude decision -> Codex output): `allow` -> a PermissionRequest
 allow, or silence on a Codex PreToolUse (Codex rejects `permissionDecision:
-allow` without an input rewrite and lets the call through as a failed hook, so
-silence is the faithful answer); `deny`, the deprecated `decision: block`, exit
+allow` without an input rewrite and counts the hook as failed, so silence is the
+faithful answer); `deny`, the deprecated `decision: block`, exit
 code 2 with stderr, and `continue: false` -> a deny carrying the reason (a
 default reason is supplied when the script gave none, since Codex treats a deny
 without a reason as invalid output); `ask` -> the bridge forwards

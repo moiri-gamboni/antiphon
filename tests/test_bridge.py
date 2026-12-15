@@ -1125,6 +1125,42 @@ def test_a_turn_whose_fate_cannot_be_read_is_asked_about_again(short_tmp):
     assert run(body()) == ("busy", "completed")
 
 
+def test_a_turn_started_since_the_one_that_ended_unseen_keeps_the_thread_busy(short_tmp):
+    newer = {**copy.deepcopy(COMPLETED_TURN), "id": "newer", "status": "inProgress", "completedAt": None}
+
+    async def body():
+        async with Rig(short_tmp) as rig:
+            await _busy_thread_across_a_restart(rig, turns_list(newer, {**COMPLETED_TURN, "id": TURN_ID}))
+            thread = rig.bridge.state.threads[THREAD_ID]
+            await until(lambda: thread.outcome is not None)
+            return thread.outcome, thread.status, thread.active_turn_id
+
+    assert run(body()) == ("completed", "busy", "newer")
+
+
+def test_a_carry_on_the_daemon_is_gone_for_is_tried_again(short_tmp):
+    async def body():
+        async with Rig(short_tmp) as rig:
+            await rig.start_thread()
+            await rig.bridge.dispatch("send", {"target": "helper", "text": "go"}, HUMAN)
+            rig.fake.replies["thread/turns/list"] = restarted_mid_turn()
+            deliver_into, failed = rig.bridge._deliver_into, []
+
+            async def gone_once(thread, text):
+                if not failed:
+                    failed.append(text)
+                    raise ipc.IpcError("daemon_unreachable", "gone")
+                return await deliver_into(thread, text)
+
+            rig.bridge._deliver_into = gone_once
+            await rig.fake.drop()
+            await until(lambda: failed)
+            await rig.bridge.reconcile()
+            return rig.bridge.state.threads[THREAD_ID].outcome, len(turn_texts(rig))
+
+    assert run(body()) == (None, 2)
+
+
 def test_a_report_to_a_codex_thread_waits_out_a_restarting_daemon(short_tmp):
     async def body():
         async with Rig(short_tmp) as rig:
