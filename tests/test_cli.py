@@ -772,6 +772,11 @@ def test_a_gate_on_a_codex_thread_is_refused_rather_than_ignored(tmp_path, capsy
     client = RecordingClient(tmp_path)
     args = cli.build_parser().parse_args(["start", "-C", "/", "--gate", "Bash"])
     assert cli.verb_start(args, client) == 2
+def test_start_claude_refuses_an_effort_claude_code_would_ignore(tmp_path, capsys):
+    assert cli.verb_start(start_claude_args(effort="minimal"), RecordingClient(tmp_path)) == 2
+    assert "low, medium, high, xhigh, max" in capsys.readouterr().err
+
+
     assert client.calls == []
     assert "--review-by-parent" in capsys.readouterr().err
 

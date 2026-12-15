@@ -42,6 +42,9 @@ HOOK_TIMEOUT = 600
 # Kept back from that budget so the hook has time to reach the bridge, give up on a
 # bridge that accepts but never answers, and still print a decision inside the timeout.
 ASK_MARGIN = 15
+# From `claude --help` on 2.1.347. `claude --bg` starts the session at its default effort,
+# without a word, when given any other value.
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
 
 
 class LaunchFailed(Exception):
@@ -134,7 +137,8 @@ async def launch(spec: Spec, rawlog: RawLog) -> Launched:
 
 
 def stop(job_id: str, rawlog: RawLog) -> None:
-    """End a background session. Claude Code owns the process; this asks it to end one."""
+    """End a background session. Claude Code owns the process; this asks it to end one. Raises `StopFailed` when
+    it refuses, which it also does for a session it no longer knows."""
     argv = [CLAUDE, "stop", job_id]
     rawlog.log("out", "claude", {"argv": argv})
     done = subprocess.run(argv, capture_output=True, text=True, check=False)

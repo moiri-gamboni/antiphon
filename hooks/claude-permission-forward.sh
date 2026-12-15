@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
-# Claude Code PreToolUse or PermissionRequest hook: the session's permission decisions are made by whoever
-# started it. Installed by `antiphon start --claude` into that session alone, through
-# --settings, so no other session on the machine runs it.
+# Claude Code PreToolUse or PermissionRequest hook: the session's permission decisions are
+# made by whoever started it. Installed by `antiphon start --claude` into that session
+# alone, through --settings, so no other session on the machine runs it.
 #
 #   claude-permission-forward.sh [seconds] [PreToolUse|PermissionRequest]
 #
 # As PreToolUse it runs before each call of the tools it is installed for (all of them, or
 # the --gate matcher). As PermissionRequest (--gate-prompts) it runs only for the calls
-# Claude Code is about to ask its user about. Either way it hands the call to the bridge, which puts it to the session's spawner as a message with a token and blocks
-# until `antiphon approve <token>` or `antiphon deny <token> -- <why>` answers, or the
+# Claude Code is about to ask its user about. Either way it hands the call to the bridge,
+# which puts it to the session's spawner as a message with a token, and blocks until `antiphon approve <token>` or `antiphon deny <token> -- <why>` answers, or the
 # argument's seconds run out (585 as installed, short of Claude Code's 600 s hook timeout
 # by enough to print a decision; 595 when the argument is left off).
 # The answer becomes this hook's decision: allow lets the call through, deny blocks it
@@ -16,7 +16,8 @@
 #
 # Anything that goes wrong here — no bridge, an unknown session, a malformed input, a
 # request nobody answers — denies the call and says why. A guard that fails open is not a
-# guard, and Claude Code lets a tool call through when a hook exits non-zero without JSON.
+# guard. A hook that dies before it can answer is covered where it is installed, by
+# `onFailure: block`; without that Claude Code lets the call through.
 # The hook input stays on stdin, where a whole file's contents fit; an environment
 # variable does not hold one, and the body goes in as an argument so no /dev/fd is needed.
 set -uo pipefail

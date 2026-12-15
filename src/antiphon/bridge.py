@@ -426,6 +426,10 @@ class Bridge:
             thread = self.resolve_peer(args["target"])
         # A Codex thread renaming itself is not acting on another caller's thread.
         renames_itself = op == "name" and isinstance(thread, ThreadState) and thread.thread_id == caller.codex_thread
+        if op in ("approve", "deny") and caller.claude_session_id in self.state.sessions and thread.spawner != caller.owner_id:
+            # A session started here has its own calls held for an answer, so it answers only
+            # for threads it started: otherwise it could let its own held call through.
+            raise IpcError("forbidden", callers.forbidden_message(caller, op, thread.spawner))
         spawner = None if renames_itself else thread.spawner
         if not callers.permits(caller, spawner):
             raise IpcError("forbidden", callers.forbidden_message(caller, op, spawner))

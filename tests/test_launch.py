@@ -270,6 +270,16 @@ def test_start_claude_hands_the_instructions_to_the_launch(short_tmp):
     assert run(body()).instructions == "You trace execution paths."
 
 
+def test_start_claude_hands_the_effort_and_the_gate_to_the_launch(short_tmp):
+    async def body():
+        async with Rig(short_tmp) as rig:
+            await rig.start_claude(effort="high", gate="Bash", gate_prompts=True)
+            return rig.launcher.specs[0]
+
+    started = run(body())
+    assert (started.effort, started.gate, started.gate_prompts) == ("high", "Bash", True)
+
+
 def test_start_claude_from_a_claude_session_is_a_usage_error(short_tmp):
     async def body():
         async with Rig(short_tmp) as rig:
@@ -596,6 +606,24 @@ def test_the_hook_forwards_the_call_to_the_spawner_and_returns_its_approval(shor
     assert "command: rm -rf /tmp/scratch" in text
     assert f"antiphon approve {token}" in text
     assert decision_of(done) == {"hookEventName": "PreToolUse", "permissionDecision": "allow"}
+
+
+def test_a_started_session_cannot_approve_its_own_held_call(short_tmp):
+    async def body():
+        async with Rig(short_tmp) as rig:
+            started = await rig.start_claude()
+            session = rig.bridge.state.sessions[started["session_id"]]
+            hooking = asyncio.create_task(
+                asyncio.to_thread(run_forward_hook, rig.home, hook_input(started["session_id"])))
+            await until(lambda: session.pending)
+            token = session.pending[0]["token"]
+            itself = Caller(kind="claude", claude_pid=started["pid"], claude_session_id=started["session_id"], codex_thread=None)
+            with pytest.raises(IpcError) as refused:
+                await rig.bridge.dispatch("approve", {"token": token}, itself)
+            await rig.bridge.dispatch("deny", {"token": token, "why": "no"}, rig.caller)
+            return refused.value.kind, decision_of(await asyncio.wait_for(hooking, 10))["permissionDecision"]
+
+    assert run(body()) == ("forbidden", "deny")
 
 
 def test_the_hook_returns_the_spawners_denial_with_its_reason(short_tmp):

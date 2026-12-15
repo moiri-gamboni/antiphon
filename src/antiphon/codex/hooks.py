@@ -30,7 +30,7 @@ allow` without an input rewrite and lets the call through as a failed hook, so
 silence is the faithful answer); `deny`, the deprecated `decision: block`, exit
 code 2 with stderr, and `continue: false` -> a deny carrying the reason (a
 default reason is supplied when the script gave none, since Codex treats a deny
-without a reason as invalid output and proceeds); `ask` -> the bridge forwards
+without a reason as invalid output); `ask` -> the bridge forwards
 the request to the thread's spawner and the answer becomes allow or deny; no
 decision -> no decision. Output that looks like JSON but is not, and input
 rewrites on a PermissionRequest (Codex cannot apply them there), deny with the

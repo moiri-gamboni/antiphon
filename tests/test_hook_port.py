@@ -548,6 +548,7 @@ def test_install_writes_the_entry_beside_other_hooks_and_trusts_it(install_rig, 
     [entry] = ours["hooks"]
     assert ours["matcher"] == "Bash"
     assert entry["type"] == "command" and entry["timeout"] == 600
+    assert entry["onFailure"] == "block"
     assert shlex.split(entry["command"])[-4:] == ["hook", "run", guard, "--timeout"] or shlex.split(entry["command"])[-5:-1] == ["hook", "run", guard, "--timeout"]
     key = f"{rig.codex_home / 'hooks.json'}:pre_tool_use:1:0"
     assert rig.catalog.writes == [{

@@ -217,6 +217,9 @@ def _start_claude(args, client: Client, instructions: str | None) -> int:
         print(f"antiphon: {', '.join(unsupported)} apply to Codex threads, not to --claude sessions", file=sys.stderr)
         return 2
     result = client.call("start_claude", {
+    if args.effort and args.effort not in launch.EFFORTS:
+        print(f"antiphon: Claude Code has no effort level {args.effort!r}; it takes {', '.join(launch.EFFORTS)}", file=sys.stderr)
+        return 2
         "cwd": os.path.abspath(args.cwd), "name": args.name, "model": args.model,
         "effort": args.effort, "gate": args.gate, "gate_prompts": args.gate_prompts, "prompt": " ".join(args.prompt) or None, "instructions": instructions,
     }, timeout=REGISTER_WAIT)
@@ -635,12 +638,13 @@ def build_parser() -> argparse.ArgumentParser:
                                       "(default: every tool it uses, bar the ones it answers you with)")
     start.add_argument("--gate-prompts", action="store_true",
                        help="with --claude: ask you only about the calls Claude Code would stop to ask its user about, so "
-                            "what the session's permission mode or rules allow runs without you (default: ask about every call)")
+                            "what the session's permission mode or rules allow runs without you, which in auto mode is nearly every call "
+                            "(default: ask about every call)")
     start.add_argument("--read-only", action="store_true",
                        help="Codex's read-only sandbox, for review and analysis (default: workspace-write, which "
                             "writes under the directory and /tmp, reads what your user can, and has network access)")
     start.add_argument("-m", "--model", help="the model (default: the Codex or Claude Code default)")
-    start.add_argument("--effort", help="the thread's or session's reasoning effort")
+    start.add_argument("--effort", help=f"the thread's or session's reasoning effort (with --claude: {', '.join(launch.EFFORTS)})")
     start.add_argument("--instructions", metavar="FILE",
                        help="add FILE's text to the thread's developer instructions, after antiphon's own; a leading "
                             "YAML frontmatter block (a first line --- through the next --- line) is dropped, so a "

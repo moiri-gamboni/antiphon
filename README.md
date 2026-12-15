@@ -5,7 +5,7 @@ antiphon makes Claude Code sessions and OpenAI Codex CLI sessions peers of each 
 ## Requirements
 
 - Codex CLI 0.176 or later (checked on 0.177.4)
-- Claude Code 2.1.278 or later (peer protocol 1 with `notify_when_idle`)
+- Claude Code 2.1.295 or later (checked on 2.1.347): earlier versions do not know the setting that makes a crashed permission hook block the call
 - Python 3.12 or later; no runtime dependencies beyond the standard library
 - Linux or macOS. On macOS, peer registration is checked against a live session's record at runtime but has not been verified against a recorded capture.
 - `claude` and `codex` on the bridge's PATH, and `python3` on the PATH of the Claude Code sessions it starts (their permission hook runs there)
@@ -67,7 +67,7 @@ The thread has continued without it. Reply with: antiphon approve a1b2c3   or   
 
 To decide a thread's escalations yourself, start it `--review-by-parent`. There is no automatic reviewer then: each escalation blocks the turn until you answer, `approve` runs the command, and `deny` refuses it and leaves the turn running so the thread can be told why. Waiting never cancels a request, not even across a dropped daemon connection; the spawner is reminded once after ten minutes.
 
-While an escalation is unanswered, `antiphon ls` shows `denied <token> <age>`, `approval <token> <age>` or `hook <token> <age>` in place of the thread's status, and `antiphon status <name>` lists it under `pending`. The session or thread that spawned the thread may answer it, and so may any Claude Code session and a human at a terminal. A Codex TUI that a human started keeps its own approvals: the TUI answers them, the bridge never does.
+While an escalation is unanswered, `antiphon ls` shows `denied <token> <age>`, `approval <token> <age>` or `hook <token> <age>` in place of the thread's status, and `antiphon status <name>` lists it under `pending`. The session or thread that spawned the thread may answer it, and so may any Claude Code session and a human at a terminal; a session started with `start --claude` answers only for threads it started itself, so it cannot approve its own held calls. A Codex TUI that a human started keeps its own approvals: the TUI answers them, the bridge never does.
 
 ### A permission prompt for approvals
 
@@ -228,7 +228,8 @@ Known failures:
 - `approve` exits 2 with `arrived on a Codex connection that dropped`: the daemon has not re-sent the request on the new connection yet; run the command again in a moment. If the token has gone instead, the thread stopped waiting on the approval and the spawner was told so.
 - `start --claude` exits 2 with `Workspace not trusted`: Claude Code starts background sessions only in directories you have trusted. Run `claude` in that directory once and accept the prompt.
 - `start --claude` exits 2 with `did not register as a peer`: the session started but wrote no registry record within 10 s. The message quotes the command and what `claude` printed; `claude agents --json` lists it if it is running, and `claude stop <id>` ends it. A `claude` that is not logged in, or a `--session-id` already in use, fails here.
-- A started session's tool calls are never forwarded: `antiphon status <name>` shows no `hook` entries and `hooks.jsonl` has nothing from the session. Either `start --claude` could not find `hooks/claude-permission-forward.sh` (it warns on stderr, and the session then decides its own permissions), or the session's PATH has no `python3`.
+- A started session's tool calls are never forwarded: `antiphon status <name>` shows no `hook` entries and `hooks.jsonl` has nothing from the session. `start --claude` could not find `hooks/claude-permission-forward.sh`; it warns on stderr, and the session then decides its own permissions.
+- Every gated call of a started session is blocked without anyone being asked: the hook cannot run, usually because the session's PATH has no `python3`.
 - The service's bridge exits at once with `a bridge already answers`: a bridge the CLI started is running. Stop it and restart the service; `install.sh` does this itself when it enables the service.
 
 ## Development
