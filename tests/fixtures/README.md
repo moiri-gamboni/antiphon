@@ -249,6 +249,30 @@ What it pins: `skills/extraRoots/set` answers `{}` and broadcasts `skills/change
 
 `settings.json` (only `enabledPlugins`) and `plugins/installed_plugins.json` from a Claude Code 2.1.285 config directory, trimmed to three plugins: two enabled, one installed and not enabled. A private marketplace and its plugin were renamed (`notes@private-marketplace`) and install paths rewritten under `~/.claude`; the shape is otherwise as written. The other `scope` values an install record can carry are not in it.
 
+### `daemon-draining.jsonl`
+
+Captured with Codex 0.177.4, as are the four captures after it. `turn/start` and `thread/start` sent while `codex app-server daemon restart` waits for running turns: both fail with `-32600` and `data: {"reason": "serverShuttingDown"}`, where every other `-32600` in these captures is a request the daemon will never accept.
+
+### `restart-with-queue.jsonl`
+
+Two `thread/turns/list` calls on a thread that was mid-turn, with one message in Codex's own per-thread queue (`thread/queue/add`), when the daemon restarted. The first, 1 s after the reconnect, lists the queued message's turn as `interrupted` with `completedAt: null`, the same as the turn the restart cut off; the second shows it ran and completed. So the newest turn in the list is not necessarily the one that was running, and that signature alone does not mean a turn is dead. The daemon started the queued turn before any client had resumed the thread, and without the network access its earlier turns had been given.
+
+### `queue.jsonl`
+
+`thread/queue/add` on a busy thread, `turn/interrupt`, then a later `turn/start`. What it pins: the queued message does not run after an interrupt; it waits until the next turn completes. An idle thread starts a queued message at once (checked by hand, not in the file). Also the source of the `thread/tokenUsage/updated` shape.
+
+### `rate-limits.jsonl`
+
+`account/rateLimits/read` on a ChatGPT login. `planType` was replaced with another valid value.
+
+### `attached-thread.jsonl`
+
+`thread/fork` with `attachToSource: true`, the form a side conversation is saved in, then `thread/loaded/list`. The fork has `attachedToThreadId` set and `parentThreadId: null`, and is in the loaded list, so without a check on the first field it passes for a top-level thread.
+
+### `claude-permission-request.jsonl`
+
+The stdin of a `PermissionRequest` command hook in a `claude --bg` session (Claude Code 2.1.347, permission mode `default`), with the paths replaced. There is no `tool_use_id`. Answered with `{"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": {"behavior": "allow"}}}` the call runs; with `"deny"` and a `message` it does not, and the message reaches the session. In auto mode the event did not fire for the same calls, since auto mode allowed them itself.
+
 ## Not yet captured
 
 - `mac/`: registry record, process-start line and socket directory from a macOS Claude Code install (optional).

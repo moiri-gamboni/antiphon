@@ -4,7 +4,7 @@ antiphon makes Claude Code sessions and OpenAI Codex CLI sessions peers of each 
 
 ## Requirements
 
-- Codex CLI 0.155 or later (the app-server daemon and `turn/steer`)
+- Codex CLI 0.176 or later (checked on 0.177.4)
 - Claude Code 2.1.278 or later (peer protocol 1 with `notify_when_idle`)
 - Python 3.12 or later; no runtime dependencies beyond the standard library
 - Linux or macOS. On macOS, peer registration is checked against a live session's record at runtime but has not been verified against a recorded capture.
@@ -40,7 +40,9 @@ followed, in the Claude Code session, by `SendMessage(to: "reviewer", message: <
 
 ### How completion is signalled
 
-When a turn ends, the thread's full final answer is delivered to the session that started it, as an ordinary cross-session message from the thread's name (`start --no-report` turns this off); then every session that subscribed with `notify_when_idle` gets the idle notice, with the first 200 characters of the answer as its detail. A failed turn reports `failed: <error>` the same way and an interrupted one `interrupted`; a turn the Codex daemon took down by restarting says so, and a message to the thread starts a new turn with its history intact. A message sent into a running turn joins it and never ends it. `start --wait`, `send --wait` and `wait` also print the answer in the command's output, and survive one bridge restart mid-wait.
+When a turn ends, the thread's full final answer is delivered to the session that started it, as an ordinary cross-session message from the thread's name (`start --no-report` turns this off); then every session that subscribed with `notify_when_idle` gets the idle notice, with the first 200 characters of the answer as its detail. A failed turn reports `failed: <error>` the same way and an interrupted one `interrupted`. A message sent into a running turn joins it and never ends it; `antiphon send --queue` holds one back until the running turn has ended, then gives it a turn of its own. `start --wait`, `send --wait` and `wait` also print the answer in the command's output, and survive one bridge restart mid-wait.
+
+A Codex daemon restart (an update does one) ends every running turn. antiphon then tells each spawned thread that was mid-turn to carry on from its history, and the answer of that turn is the one reported and the one a `wait` prints. A turn cut off a second time before it ends, or cut off while the bridge was down too (a reboot), is reported as `interrupted` with the cause instead, and a new message starts a new turn. During the minute a restarting daemon gives running turns to finish, it accepts no new ones: `start` and `send` to an idle thread exit 5, and work again once it is back.
 
 Each hosted thread is represented by a small child process of the bridge, because Claude Code lists a peer only while the pid in its record is alive. The children exit with the bridge, telling their subscribers `exited`, and come back when it restarts.
 
@@ -80,7 +82,7 @@ An approval that arrives as a message is decided by the receiving Claude, and a 
 
 Inside a thread the bridge hosts, `antiphon ls` starts with `you are <name>`; `antiphon send <name> -- <text>` messages a Claude Code session or another thread; `antiphon notify <name>` brings `Peer <name> is idle: <summary>` back as a turn; `antiphon name <new>` renames the thread; `antiphon start --claude` starts a Claude Code session of its own (next section). Codex's built-in multi-agent tools reach only the thread's own sub-agents, and the Codex skill introduces each verb by analogy with one of them. A thread may drive, stop and answer for the threads and sessions it started; everything else accepts only its messages.
 
-A Codex session a human started in a terminal lacks the network access spawned threads get, so `antiphon` inside it fails with `PermissionError: [Errno 1] Operation not permitted` until Codex runs with `-c sandbox_workspace_write.network_access=true` (or `[sandbox_workspace_write] network_access = true` in `~/.codex/config.toml`).
+A Codex session a human started in a terminal lacks the network access spawned threads get, so `antiphon` inside it fails with `PermissionError: [Errno 1] Operation not permitted` until `~/.codex/config.toml` has `network_access = true` under `[sandbox_workspace_write]`. Set it there rather than with `codex -c`: a TUI started with that override runs outside the shared daemon, so the bridge never sees it.
 
 ## Delegating from Codex to Claude Code
 
@@ -118,9 +120,9 @@ Every Codex thread on the machine can load the skills your Claude Code sessions 
 
 The bridge hands the daemon these directories with `skills/extraRoots/set` whenever it connects (a restarted daemon forgets them; the call is verified on Codex 0.159.2) and again before each `start`, so a plugin updated since is found at its new install path. When that fails (a Codex without the call, a Claude Code config caught half-written), `start` says so on stderr, the thread starts anyway, and the daemon keeps the list it had. The list applies to the whole daemon, Codex sessions a human started included, and replaces any list another client of the daemon set. The `antiphon` skill itself is left out, since Codex has its own; so are plugins installed for one project only, and the copies under `skills/synced/`.
 
-Claude Code skills are written for its tools. The developer instructions of each thread antiphon starts map them to Codex's: the Skill tool to opening the named skill, Agent to `spawn_agent`, SendMessage to `send_message` or `antiphon send`, AskUserQuestion to asking the spawner, `${CLAUDE_PLUGIN_ROOT}` and `${CLAUDE_SKILL_DIR}` to their directories, and a `` !`command` `` line to running it. A skill that depends on something with no Codex counterpart (an MCP server only Claude Code has, a Claude Code hook) still loads, and that step fails in the thread.
-
 Codex leaves skill descriptions out of what a thread sees since 0.176, which has it pick skills by name alone. Threads antiphon starts get the descriptions back (`features.omit_skill_descriptions = false` in the thread's own configuration); how many tokens that costs each thread depends on how many skills you have. A Codex session a human started follows `~/.codex/config.toml`.
+
+Claude Code skills are written for its tools. The developer instructions of each thread antiphon starts map them to Codex's: the Skill tool to opening the named skill, Agent to `spawn_agent`, SendMessage to `send_message` or `antiphon send`, AskUserQuestion to asking the spawner, `${CLAUDE_PLUGIN_ROOT}` and `${CLAUDE_SKILL_DIR}` to their directories, and a `` !`command` `` line to running it. A skill that depends on something with no Codex counterpart (an MCP server only Claude Code has, a Claude Code hook) still loads, and that step fails in the thread.
 
 ## Running your Claude Code hooks in Codex
 

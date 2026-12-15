@@ -1,0 +1,4 @@
+{"sent": {"jsonrpc": "2.0", "id": 4, "method": "turn/start", "params": {"threadId": "00000000-0000-7000-8000-000000000001", "input": [{"type": "text", "text": "say hi"}]}}}
+{"error": {"code": -32600, "data": {"reason": "serverShuttingDown"}, "message": "Server is draining; retry after reconnecting"}, "id": 4}
+{"sent": {"jsonrpc": "2.0", "id": 5, "method": "thread/start", "params": {"cwd": "~/antiphon-scratch", "ephemeral": false}}}
+{"error": {"code": -32600, "data": {"reason": "serverShuttingDown"}, "message": "Server is draining; retry after reconnecting"}, "id": 5}

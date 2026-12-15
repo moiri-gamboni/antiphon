@@ -149,6 +149,18 @@ def test_request_raises_daemon_error_with_the_error_object(tmp_path):
     assert error.error["message"].startswith("no rollout found for thread id")
 
 
+def test_a_daemon_that_is_shutting_down_reads_as_a_lost_connection(tmp_path):
+    draining = load_fixture("daemon-draining.jsonl")
+
+    async def body():
+        async with Harness(tmp_path) as h:
+            h.fake.replies["turn/start"] = {"error": draining.error(4)}
+            with pytest.raises(TransportClosed, match="shutting down"):
+                await h.daemon.request("turn/start", {})
+
+    run(body())
+
+
 def test_request_times_out(tmp_path):
     async def body():
         async with Harness(tmp_path) as h:

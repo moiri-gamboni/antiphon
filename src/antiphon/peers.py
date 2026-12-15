@@ -61,6 +61,9 @@ class CodexSide:
         record = self._claude_session(target)
         if caller.kind == "claude" and record is not None:
             raise IpcError("usage", f"{target!r} is a Claude Code session: use SendMessage")
+        if args.get("queue") and (record is not None or self.bridge.started_session(target) is not None):
+            raise IpcError("usage", f"{target!r} is a Claude Code session, which takes messages in order by itself: "
+                                    "send without --queue")
         if caller.kind != "codex":
             return await self.bridge.op_send(args, caller)
         if record is not None:
@@ -73,9 +76,10 @@ class CodexSide:
             return await self.bridge.op_send(args, caller)
         own = self._own_thread(caller)
         to_sock = self._child_socket(thread)
-        if to_sock is None:
-            # The target has no peer identity to receive a frame on (no Claude Code session
-            # to copy the record shape from), so the labelled text goes straight into its turn.
+        if to_sock is None or args.get("queue"):
+            # A peer frame cannot ask to be queued, and a target with no peer identity (no
+            # Claude Code session to copy the record shape from) has no socket to receive one
+            # on, so the labelled text goes straight to the thread.
             return await self.bridge.op_send({**args, "text": f"[from {own.name} via antiphon]\n{args['text']}"}, caller)
         return await self._labelled_send(own, thread.name, to_sock, args["text"])
 

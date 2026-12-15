@@ -171,6 +171,10 @@ class Daemon:
         finally:
             self._pending.pop(request_id, None)
         if "error" in message:
+            if message["error"].get("data") == SHUTTING_DOWN:
+                # The request is fine and the connection is about to go, so it fails the way
+                # a dropped connection does: the caller may retry once the daemon is back.
+                raise ws.TransportClosed("the daemon is shutting down to restart; retry in a minute")
             raise DaemonError(method, params, message["error"])
         return message["result"]
 

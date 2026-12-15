@@ -19,7 +19,7 @@ Prepare a scratch repository (`mkdir ~/antiphon-scratch && git -C ~/antiphon-scr
 | 9 | `antiphon approve <token>` | the command runs and the turn finishes |
 | 10 | the same again, then `antiphon deny <token> -- <why>` | the command does not run and the thread reports that it was denied |
 | 11 | from inside the thread: `antiphon send "<the Claude session's name>" -- …` | the message arrives in that session, attributed to the thread |
-| 12 | `codex app-server daemon restart` during a turn | the bridge stays up, reconnects, and records that turn as interrupted |
+| 12 | `codex app-server daemon restart` during a turn | the bridge stays up and reconnects, the thread is told to carry on, and a message sent with `--queue` before the restart runs after that, with `antiphon` working inside both turns |
 | 13 | a Codex terminal someone else started | it is adopted and listed within one reconcile pass |
 | 14 | `antiphon stop` each thread | the peers disappear from the listing and leave no registry record or socket behind |
 | 15 | from a Codex thread: `antiphon start --claude -n <name> -m <model> -C <dir>` | a background Claude session registers under that name within ten seconds, with the Codex thread as its spawner |

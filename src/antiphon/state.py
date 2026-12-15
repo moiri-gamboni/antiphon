@@ -54,6 +54,7 @@ class ThreadState:
     status: str = "idle"  # "idle" | "busy" | "approval" | "unloaded"
     active_turn_id: str | None = None
     pending: list[dict] = field(default_factory=list)
+    queued: list[str] = field(default_factory=list)  # messages waiting for the running turn to end (`send --queue`)
     last_error: dict | None = None
     report: bool = True
     effort: str | None = None

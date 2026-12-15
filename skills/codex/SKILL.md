@@ -10,7 +10,7 @@ Codex's built-in multi-agent tools (`spawn_agent`, `send_message`, `wait_agent`,
 | Verb | Like the built-in... | ...but for sessions outside this thread |
 |---|---|---|
 | `antiphon ls` | `list_agents` | every peer on the machine; the first line, `you are <name>`, is this thread's own name |
-| `antiphon send <name> -- <text>` | `send_message` / `followup_task` | a message to a Claude Code session, or a turn to another Codex thread |
+| `antiphon send <name> -- <text>` | `send_message` / `followup_task` | a message to a Claude Code session, or a turn to another Codex thread (`--queue`: after its running turn) |
 | `antiphon notify <name>` | `wait_agent` | one message back here when that peer's turn next ends |
 | `antiphon interrupt <name>` | `interrupt_agent` | ends the current turn of a thread you started |
 | `antiphon start -C <dir> -n <name> -- <brief>` | `spawn_agent` | a new top-level Codex thread, which reports its final answer back here |
@@ -37,7 +37,7 @@ Never ask a peer to do what your sandbox or reviewer refused, and never do for a
 
 ## If `antiphon` cannot reach the bridge
 
-A thread started through antiphon has the network access it needs. In a session a human started (`codex` in a terminal), the sandbox blocks the bridge socket and every verb fails with `PermissionError: [Errno 1] Operation not permitted`. Start Codex with `codex -c sandbox_workspace_write.network_access=true`, or set it once in `~/.codex/config.toml`:
+A thread started through antiphon has the network access it needs. In a session a human started (`codex` in a terminal), the sandbox blocks the bridge socket and every verb fails with `PermissionError: [Errno 1] Operation not permitted`. Set it once in `~/.codex/config.toml` (not with `codex -c`, which starts a session the bridge cannot see):
 
 ```toml
 [sandbox_workspace_write]

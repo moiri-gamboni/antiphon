@@ -231,11 +231,17 @@ def verb_send(args, client: Client) -> int:
     if misplaced is not None:
         print(f'antiphon: {misplaced} goes before the --: antiphon send {args.target} {misplaced} -- "<text>"', file=sys.stderr)
         return 2
-    return _send(client, args.target, " ".join(args.text), args.wait, args.timeout)
+    if args.queue and args.wait:
+        print("antiphon: --wait would return the running turn's answer, not the queued one's; drop one of --queue and --wait", file=sys.stderr)
+        return 2
+    return _send(client, args.target, " ".join(args.text), args.wait, args.timeout, args.queue)
 
 
-def _send(client: Client, target: str, text: str, wait: bool, timeout: float | None) -> int:
-    result = client.call("send", {"target": target, "text": text})
+def _send(client: Client, target: str, text: str, wait: bool, timeout: float | None, queue: bool = False) -> int:
+    result = client.call("send", {"target": target, "text": text, "queue": queue})
+    if result["kind"] == "queued":
+        print(f"queued on {result['name']}: it becomes a turn of its own when the running one ends")
+        return 0
     if result["kind"] == "sent":
         # A labelled peer message: there is no turn of ours to wait for.
         print("sent")
@@ -549,6 +555,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     send = add_verb(sub, "send", help="steer a busy thread or start a turn on an idle one")
     send.add_argument("target")
+    send.add_argument("--queue", action="store_true",
+                      help="to a busy thread: keep the message until the running turn has ended, however it ends, instead of "
+                           "steering that turn; queued messages run in order, one turn each")
     send.add_argument("--wait", action="store_true", help="wait for the turn and print its final answer (see wait)")
     send.add_argument("--timeout", type=float, help=f"seconds --wait waits (default: {WAIT_DEFAULT_TIMEOUT:g})")
     send.add_argument("text", nargs="+", help="the message; put options (--wait, --timeout) before the --")
