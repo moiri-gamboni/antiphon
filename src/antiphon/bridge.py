@@ -38,7 +38,7 @@ from antiphon.codex.daemon import Daemon, DaemonError, DaemonUnavailable, delive
 from antiphon.codex.ws import TransportClosed
 from antiphon.ipc import IpcError
 from antiphon.rawlog import RawLog
-from antiphon.state import Peer, SessionState, State, SubAgent, ThreadState, ensure_home
+from antiphon.state import Peer, SessionState, State, SubAgent, ThreadState, ensure_home, record_spawner
 
 log = logging.getLogger(__name__)
 
@@ -294,6 +294,7 @@ class Bridge:
             "interrupt": self.op_interrupt,
             "wait": self.op_wait,
             "status": self.op_status,
+            "usage": self.op_usage,
             "ls": self.op_ls,
             "stop": self.op_stop,
             "resume": self.op_resume,
@@ -735,6 +736,14 @@ class Bridge:
         # not: a blocked request's reminder must still fire during a daemon outage.
         for sweep in self.sweeps:
             await sweep()
+
+    def _record_spawner(self, thread: ThreadState) -> None:
+        if thread.spawner in self.state.threads:
+            name = self.state.threads[thread.spawner].name
+        else:
+            record = registry.resolve_session(thread.spawner, self.sessions_dir)
+            name = (record.data.get("name") if record else None) or thread.spawner
+        record_spawner(self.home, thread.thread_id, thread.spawner, name)
 
     def _observe_gone_spawners(self) -> None:
         now = self._clock()
@@ -1210,6 +1219,7 @@ class Bridge:
             # thread/start subscribes the connection that made it.
             self.subscribed[thread_id] = d.epoch
             self.save()
+            self._record_spawner(thread)
             await self.ensure_peer(thread)
         reply = {"name": name, "thread_id": thread_id, "cwd": cwd}
         if skills_warning:
@@ -1345,7 +1355,7 @@ class Bridge:
             return {
                 "daemon": self.daemon is not None,
                 "codex": self.daemon.codex_version if self.daemon else None,
-                "codex_usage": await self._codex_usage(),
+                "codex_usage": (await self.op_usage({}, caller))["plan"],
                 "epoch": self.daemon.epoch if self.daemon else None,
                 "last_reconcile": self.last_reconcile,
                 "threads": len(self.state.threads),
@@ -1368,15 +1378,15 @@ class Bridge:
             "sub_agents": [{"thread_id": s.thread_id, "nickname": s.nickname, "role": s.role, "status": s.status} for s in thread.sub_agents.values()],
         }
 
-    async def _codex_usage(self) -> str | None:
-        """The plan and usage line, or why there is none: a login without a ChatGPT plan has
-        no such limits, and the rest of the status is worth showing either way."""
-        if self.daemon is None:
-            return None
-        try:
-            return _usage(await self.daemon.rate_limits())
+    async def op_usage(self, args: dict, caller: Caller) -> dict:
+        """What `antiphon usage` needs from the daemon; it reads the session files itself, so
+        that a long history does not hold up the bridge, and works with the daemon away."""
+        try:  # a login without a ChatGPT plan has no such limits
+            limits = await self.daemon.rate_limits() if self.daemon else None
+            plan = _usage(limits) if limits else None
         except (DaemonError, TransportClosed, TimeoutError) as e:
-            return f"not available: {e}"
+            limits, plan = None, f"not available: {e}"
+        return {"codex_home": self.codex_home, "limits": limits, "plan": plan}
 
     async def op_ls(self, args: dict, caller: Caller) -> list[dict]:
         rows = []
@@ -1487,6 +1497,7 @@ class Bridge:
                 del self.state.stopped[former]
             self.state.stopped_instructions.pop(thread_id, None)
             self.save()
+            self._record_spawner(thread)
             await self.ensure_peer(thread)
         return {"name": name, "thread_id": thread_id}
 

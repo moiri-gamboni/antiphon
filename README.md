@@ -150,6 +150,19 @@ What the script sees and what reaches Codex:
 
 The reverse holds too: a plain `codex` TUI you start is adopted by the bridge within 15 seconds, named `codex-<directory>` unless it has a name, and listed as a peer. Messages and `interrupt` drive it like any thread, `notify_when_idle` works on it, and closing the TUI retires it. Codex sub-agents (threads with a parent) are listed under their parent, never registered as peers, and driven only by Codex's own tools. A side conversation saved with its thread is not listed at all.
 
+## Seeing what Codex used
+
+`antiphon usage` lists what every Codex session on this machine used in the last seven days, one row per thread: turns, the time they ran, tokens, an estimated cost, and the thread's share of each of the plan's usage windows. `antiphon usage <name>` covers one thread's whole history, and the name or id of the session that started threads covers all of them. `--by` groups by `spawner`, `model`, `day` or `kind` instead, `--since` and `--until` pick the days, and `--json` prints every field.
+
+The numbers come from the session files Codex itself writes under `~/.codex/sessions`, so they include sessions antiphon had no part in and need no setup. How to read them:
+
+- A thread's row includes its sub-agents and the automatic approval reviewer; `--by kind` separates the three. Their time is inside the thread's turns, so it is not added to them.
+- `input` includes the cached part, whose share is the `cached` column, and `output` includes `reasoning`.
+- `cost` is what the tokens come to at OpenAI's [published Codex rates](https://developers.openai.com/codex/pricing) at Standard speed, as they were on 15 December 2026, whenever the tokens were used. On a ChatGPT plan it is a measure for comparing threads, not a bill. A `+` marks a row that includes a model with no published rate, such as the approval reviewer's.
+- `of 5h`, `of 7d` or `of 30d` takes the plan's own figure for that window and splits it by cost over the sessions on this machine. Use on another machine or in the ChatGPT app is in the plan's figure too, so it is spread over your threads here.
+- `spawner` is recorded when a thread is started or resumed through antiphon, in `~/.antiphon/spawners.jsonl`. Threads from before that record existed show `-`.
+- Codex has recorded each call's tokens in this form since version 0.155. Older sessions are left out, and a line under the table says how many.
+
 ## Command reference
 
 Options go before the `--` separator; everything after it is the prompt or message text (`antiphon send helper --wait -- "go"`). A target is a thread's or session's name, or a unique prefix of a thread id. Default names are `codex-<directory name>` for a thread and `claude-<directory name>` for a session, with `-2`, `-3` appended when the name is taken. `antiphon <verb> --help` lists each verb's options and defaults, and `antiphon --help` the exit codes; every error message names its cause.
@@ -163,6 +176,7 @@ Options go before the `--` separator; everything after it is the prompt or messa
 | `wait TARGET` | Waits for the thread's turn to end (default 600 s) and prints its final answer, or `<status>: <error>`. From a Codex thread, also waits for the next idle notice of a Claude Code session antiphon started |
 | `interrupt TARGET` | Ends the thread's current turn; prints `nothing to interrupt` when idle. Claude Code sessions have no interrupt |
 | `status [TARGET]` | A thread's state (status, active turn, last outcome, context used, queued messages, pending escalations, sub-agents, worktree), a started session's (directory, spawner, job id, pending escalations), or with no target the bridge's, with the Codex plan and how much of its usage windows is spent |
+| `usage [TARGET]` | What Codex sessions used: turns, active time, tokens, estimated cost and share of the plan (see [Seeing what Codex used](#seeing-what-codex-used)) |
 | `ls` | Every peer on the machine: Claude Code sessions, Codex threads, and Codex sub-agents indented under their parent. The first line names the caller when it is a peer; `*` marks its row |
 | `stop TARGET` | Retires a thread as a peer, or ends a started Claude Code session (`claude stop`). Transcripts and `--worktree` branches stay; a clean worktree checkout is removed, a dirty one kept |
 | `resume TARGET` | Hosts a stopped thread again, or any thread id the daemon knows, with its context, former name and the instructions it was started with |

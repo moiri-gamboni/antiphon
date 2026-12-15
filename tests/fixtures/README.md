@@ -14,7 +14,7 @@ One JSON value per line. A line is one of:
 - `{"sent": {...}}`, a message the client sent;
 - `{"note": "...", "t": <epoch seconds>}`, something that happened on the client side (a wait, a close, a reconnect).
 
-The older captures from the first spike (`thread-start`, `user-reviewer-*`, `auto-review-*`, `codex-agent-tools`, the first part of `sub-agent`) have no `sent` lines, start with a `<<handshake>>` line, and record the one reply that spike sent as `<<answered server request>> {...}`; the peer captures are `{"t", "kind", "data"}` records written by the stub peer. Scrubbing rewrote home directories to `~`, the machine id to zeros, pids to small integers, session titles to `claude-main`, and the daemon's `serverName`/`installationId` to placeholders; thread ids, turn ids and item ids are untouched.
+The older captures from the first spike (`thread-start`, `user-reviewer-*`, `auto-review-*`, `codex-agent-tools`, the first part of `sub-agent`) have no `sent` lines, start with a `<<handshake>>` line, and record the one reply that spike sent as `<<answered server request>> {...}`; the peer captures are `{"t", "kind", "data"}` records written by the stub peer. Scrubbing rewrote home directories to `~`, the machine id to zeros, pids to small integers, session titles to `claude-main`, and the daemon's `serverName`/`installationId` to placeholders; thread ids, turn ids and item ids are untouched, except in the captures made with 0.177.4 and in `sessions/`, where numbered placeholders stand for them.
 
 Thread `cwd` for the new captures is `~/antiphon-capture`, an empty git repository trusted in the Codex config; escalations are provoked by writing directly under `~`.
 
@@ -268,6 +268,10 @@ Two `thread/turns/list` calls on a thread that was mid-turn, with one message in
 ### `attached-thread.jsonl`
 
 `thread/fork` with `attachToSource: true`, the form a side conversation is saved in, then `thread/loaded/list`. The fork has `attachedToThreadId` set and `parentThreadId: null`, and is in the loaded list, so without a check on the first field it passes for a top-level thread.
+
+### `sessions/`
+
+Codex's own session files (`~/.codex/sessions/<date>/rollout-*.jsonl`), cut down to the line types `antiphon usage` reads, with instructions, answers, account ids and paths removed. `reviewed` is a 0.177.4 thread and `reviewer` the approval reviewer that ran inside its turn; `interrupted` (0.177.4) ends in a turn that was interrupted; `older` and `older-subagent` are a 0.160.0 thread and its sub-agent, the first cut to its first three calls. `older-subagent` has its parent's `session_meta` and running turn copied after its own `session_meta`, with new timestamps, and its records carry no `model`, as none did up to 0.172.
 
 ### `claude-permission-request.jsonl`
 

@@ -11,6 +11,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import os
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -30,6 +31,23 @@ def ensure_home() -> Path:
     os.makedirs(home, 0o700, exist_ok=True)
     os.makedirs(home / "log", 0o700, exist_ok=True)
     return home
+
+
+def record_spawner(home: Path, thread_id: str, spawner: str, name: str) -> None:
+    """Keep who a thread was started or resumed for, after `stop` has dropped the thread itself:
+    Codex's session files, where its use is recorded, do not say."""
+    with (home / "spawners.jsonl").open("a") as f:
+        f.write(json.dumps({"t": time.time(), "thread_id": thread_id, "spawner": spawner, "name": name}) + "\n")
+
+
+def read_spawners(home: Path) -> dict[str, list[dict]]:
+    """Thread id to its recorded spawners, oldest first."""
+    path = home / "spawners.jsonl"
+    found: dict[str, list[dict]] = {}
+    for line in path.read_text().splitlines() if path.exists() else []:
+        entry = json.loads(line)
+        found.setdefault(entry["thread_id"], []).append(entry)
+    return found
 
 
 @dataclass

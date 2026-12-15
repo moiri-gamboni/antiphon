@@ -14,6 +14,7 @@ from antiphon import ipc
 from antiphon.bridge import IDLE_DETAIL_CHARS, AlreadyRunning, Bridge
 from antiphon.callers import Caller
 from antiphon.codex.daemon import HEADLESS_INSTRUCTIONS, THREAD_CONFIG
+from antiphon.state import read_spawners
 from fake_claude import FakeClaude, captured_frames, send_frame
 from fake_daemon import FakeDaemon, load_fixture
 
@@ -1046,6 +1047,23 @@ def test_status_shows_the_codex_plan_and_a_threads_context(short_tmp):
     assert shown.startswith("plus plan; 1% of the 30-day window used, resets 2026-12-")
     assert missing.startswith("not available: ") and "no account" in missing
     assert context == "12673 tokens of 258400"
+
+
+def test_who_a_thread_was_started_and_resumed_for_outlives_it(short_tmp):
+    async def body():
+        async with Rig(short_tmp) as rig:
+            claude = FakeClaude(rig.sessions_dir, short_tmp / "socks", name="planner")
+            try:
+                started = await rig.start_thread(caller=claude_caller(claude))
+                await rig.bridge.dispatch("stop", {"target": "helper"}, HUMAN)
+                await rig.bridge.dispatch("resume", {"target": "helper"}, HUMAN)
+                await rig.bridge.dispatch("stop", {"target": "helper"}, HUMAN)
+                return read_spawners(rig.bridge.home)[started["thread_id"]], claude.record["sessionId"]
+            finally:
+                claude.close()
+
+    records, session_id = run(body())
+    assert [(r["spawner"], r["name"]) for r in records] == [(session_id, "planner"), ("human", "human")]
 
 
 def test_a_send_to_a_daemon_that_is_shutting_down_is_retryable(short_tmp):

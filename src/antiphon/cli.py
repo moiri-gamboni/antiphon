@@ -8,19 +8,21 @@ prints the degraded banner whenever the bridge reports one.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import shlex
 import subprocess
 import sys
 import time
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from antiphon import ipc
 from antiphon.claude import launch
-from antiphon.codex import hooks
+from antiphon.codex import hooks, usage
 from antiphon.ipc import BridgeUnreachable, IpcError
 from antiphon.rawlog import RawLog
-from antiphon.state import ensure_home
+from antiphon.state import ensure_home, read_spawners
 
 START_TIMEOUT = 3.0
 # `start --claude` waits for the session to register itself, which the bridge gives 10 s.
@@ -28,6 +30,7 @@ REGISTER_WAIT = 30.0
 WAIT_RETRY_BACKOFF = 3.0
 WAIT_DEFAULT_TIMEOUT = 600.0
 LOG_TAIL_LINES = 20
+USAGE_DEFAULT_DAYS = 7
 
 # IpcError kind to exit code. Beyond this map: an unlisted kind and a BridgeUnreachable both
 # exit 1 (no bridge, or an internal bridge error); verb_ping exits 2 on a degraded reply and
@@ -297,6 +300,104 @@ def verb_status(args, client: Client) -> int:
     return 0
 
 
+def _day_start(text: str, plus: int = 0) -> float:
+    """Midnight, local time, `plus` days after the given YYYY-MM-DD."""
+    day = datetime.strptime(text, "%Y-%m-%d") + timedelta(days=plus)
+    return day.timestamp()
+
+
+def verb_usage(args, client: Client) -> int:
+    source = client.call("usage")
+    codex_home, plan, now = Path(source["codex_home"]), usage.windows(source["limits"]), time.time()
+    if args.since:
+        since = args.since
+    else:
+        since = 0.0 if args.target else _day_start(f"{datetime.now():%Y-%m-%d}", 1 - USAGE_DEFAULT_DAYS)
+    until = args.until or now
+    sessions = usage.read_sessions(codex_home, min([since, *(w.start for w in plan)]))
+    # A window's use is split over everything spent in it, whatever this report is narrowed to.
+    _, everything = usage.tally(sessions, lambda *_: "", 0.0, now, plan)
+    names, spawners = usage.thread_names(codex_home), read_spawners(client.home)
+
+    def name(session: usage.Session) -> str:
+        return names.get(session.root, session.root)
+
+    if args.target:
+        def matches(session: usage.Session) -> bool:
+            return args.target in (session.root, name(session)) or any(
+                args.target in (s["spawner"], s["name"]) for s in spawners.get(session.root, []))
+        sessions = [s for s in sessions if matches(s)]
+        if not sessions:
+            print(f"antiphon: no Codex session belongs to {args.target!r}: not a thread's name or id, nor a recorded spawner's",
+                  file=sys.stderr)
+            return 2
+
+    def spawner(session: usage.Session, at: float) -> str | None:
+        """Who the thread worked for at that time: a resume can hand it to someone else."""
+        started = spawners.get(session.root)
+        if not started:
+            return None
+        return ([s for s in started if s["t"] <= at] or started[:1])[-1]["name"]
+
+    keys = {
+        "thread": lambda session, at, model: session.root,
+        "spawner": lambda session, at, model: spawner(session, at) or "(not recorded)",
+        "model": lambda session, at, model: model,
+        "day": lambda session, at, model: usage.day(at),
+        "kind": lambda session, at, model: session.kind,
+    }
+    rows, total = usage.tally(sessions, keys[args.by], since, until, plan)
+    order = sorted(rows, key=None if args.by == "day" else lambda key: -rows[key].dollars)
+
+    def record(row: usage.Row) -> dict:
+        return {"turns": row.turns, "seconds": round(row.seconds, 1), **{k: row.tokens[k] for k in usage.TOKENS},
+                "dollars": round(row.dollars, 4), "unpriced": sorted(row.unpriced),
+                "share": {k: round(v, 2) for k, v in usage.shares(row, plan, everything.in_window).items()}}
+
+    table = []
+    for key in order:
+        entry = {"name": key}
+        if args.by == "thread":
+            session = next(s for s in sessions if s.root == key)
+            started = spawners.get(key)
+            entry = {"name": name(session), "thread_id": key, "cwd": session.cwd, "spawner": started[-1]["name"] if started else None}
+        table.append({**entry, **record(rows[key])})
+    untallied = sum(1 for s in sessions if not s.calls and s.finished is not None and since <= s.finished < until)
+    if args.json:
+        print(json.dumps({"plan": source["plan"], "since": since, "until": until, "rows": table,
+                          "total": record(total), "untallied_sessions": untallied}))
+    else:
+        _print_usage(source["plan"], args.by, table, {"name": "total", **record(total)}, plan, since, until)
+        if untallied:
+            print(f"{untallied} session{'s' if untallied > 1 else ''} finished a turn without recording its tokens "
+                  "(Codex before 0.155, or a turn that failed before its first model call)")
+    return 0
+
+
+def _print_usage(plan_line: str | None, by: str, rows: list[dict], total: dict, plan: list, since: float, until: float) -> None:
+    if plan_line:
+        print(plan_line)
+    print(f"{'everything' if not since else usage.day(since)} to {usage.day(until - 1)}, by {by}")
+    with_spawner = by == "thread"
+    header = [by, *(["spawner"] if with_spawner else []), "turns", "active", "input", "cached", "output", "reasoning", "cost",
+              *(f"of {w.name}" for w in plan)]
+    lines = [header]
+    for row in [*rows, total]:
+        minutes = round(row["seconds"] / 60)
+        lines.append([
+            row["name"], *([row.get("spawner") or ("" if row is total else "-")] if with_spawner else []), str(row["turns"]),
+            f"{row['seconds']:.0f}s" if row["seconds"] < 60 else f"{minutes // 60}h{minutes % 60:02d}", f"{row['input']:,}",
+            f"{100 * row['cached'] / row['input']:.0f}%" if row["input"] else "-", f"{row['output']:,}", f"{row['reasoning']:,}",
+            f"${row['dollars']:,.{2 if row['dollars'] >= 1 else 3}f}{'+' if row['unpriced'] else ''}",
+            *(f"{row['share'][w.name]:.1f}%" if w.name in row["share"] else "-" for w in plan)])
+    widths = [max(map(len, column)) for column in zip(*lines, strict=True)]
+    left = 2 if with_spawner else 1
+    for line in lines:
+        print("  ".join(cell.ljust(w) if i < left else cell.rjust(w) for i, (cell, w) in enumerate(zip(line, widths, strict=True))).rstrip())
+    if total["unpriced"]:
+        print(f"+ leaves out {', '.join(total['unpriced'])}: OpenAI publishes no rate for it")
+
+
 def verb_ls(args, client: Client) -> int:
     rows = client.call("ls")
     me = next((row for row in rows if row["self"]), None)
@@ -495,6 +596,7 @@ VERBS = {
     "wait": verb_wait,
     "interrupt": verb_interrupt,
     "status": verb_status,
+    "usage": verb_usage,
     "ls": verb_ls,
     "stop": verb_stop,
     "resume": verb_resume,
@@ -569,6 +671,15 @@ def build_parser() -> argparse.ArgumentParser:
 
     add_verb(sub, "interrupt", help="end the thread's current turn (Claude Code sessions have no such surface)").add_argument("target")
     add_verb(sub, "status", help="a thread's state, or the bridge's").add_argument("target", nargs="?")
+    used = add_verb(sub, "usage", help="what Codex sessions used: turns, active time, tokens, cost and share of the plan's windows")
+    used.add_argument("target", nargs="?", help="only this thread, or every thread this session started (name or id; whole history "
+                                               "unless --since is given)")
+    used.add_argument("--by", choices=["thread", "spawner", "model", "day", "kind"], default="thread",
+                      help="one row per thread (default), the session that started it, model, day, or kind: the threads' own "
+                           "calls, their sub-agents', the approval reviewer's")
+    used.add_argument("--since", type=_day_start, metavar="YYYY-MM-DD", help=f"first day (default: the last {USAGE_DEFAULT_DAYS} days)")
+    used.add_argument("--until", type=lambda text: _day_start(text, 1), metavar="YYYY-MM-DD", help="last day (default: today)")
+    used.add_argument("--json", action="store_true", help="every field, as one JSON object")
     add_verb(sub, "ls", help="every peer on this machine")
     add_verb(sub, "stop", help="retire the thread as a peer, or end a Claude Code session started here (transcripts stay; "
                                 "a clean --worktree checkout is removed, a dirty one and the branch are kept)").add_argument("target")
