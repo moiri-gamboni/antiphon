@@ -293,6 +293,43 @@ def test_a_blocking_requests_token_is_derived_from_its_item_id(short_tmp):
     assert token == hashlib.sha256(REQUEST["params"]["itemId"].encode()).hexdigest()[:6]
 
 
+def test_a_request_without_a_command_still_reaches_the_spawner(short_tmp):
+    # Schema-derived: the generated schema requires only the ids, and describes a network
+    # request by its host; no capture holds one.
+    params = {k: v for k, v in REQUEST["params"].items() if k in ("threadId", "turnId", "itemId", "startedAtMs")}
+    params["networkApprovalContext"] = {"host": "example.com", "protocol": "https"}
+
+    async def body():
+        async with Rig(short_tmp) as rig:
+            await rig.start_thread(review_by_parent=True)
+            request_id, token = await blocked(rig, params)
+            frames = await rig.frames(1, timeout=5.0)
+            await rig.bridge.dispatch("approve", {"token": token}, rig.caller)
+            return token, message_texts(frames), await answered(rig, request_id)
+
+    token, [text], answer = run(body())
+    assert text == (
+        f'Codex asks to run an action in "helper" (token {token}): no reason given\n'
+        "  command: network access: https example.com\n"
+        f"The turn is blocked until you answer. Reply with: antiphon approve {token}   or   antiphon deny {token} -- <why>"
+    )
+    assert answer["result"] == {"decision": "accept"}
+
+
+def test_two_requests_from_one_item_get_a_token_each(short_tmp):
+    # Schema-derived: callbacks that share a parent item differ by `approvalId`.
+    async def body():
+        async with Rig(short_tmp) as rig:
+            await rig.start_thread(review_by_parent=True)
+            for approval_id in ("first", "second"):
+                await rig.fake.server_request("item/commandExecution/requestApproval",
+                                              for_thread({**REQUEST["params"], "approvalId": approval_id}))
+            await until(lambda: len(rig.bridge.state.threads[THREAD_ID].pending) == 2)
+            return {p["token"] for p in rig.bridge.state.threads[THREAD_ID].pending}
+
+    assert len(run(body())) == 2
+
+
 def test_a_lost_request_record_is_dropped_not_kept_resolved(short_tmp):
     async def body():
         async with Rig(short_tmp) as rig:

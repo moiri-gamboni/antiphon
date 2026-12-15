@@ -129,6 +129,18 @@ def describe_action(action: dict) -> tuple[str, str]:
     return summary, action.get("cwd") or ""
 
 
+def requested_action(params: dict) -> str:
+    """One line naming what a blocking request asks for. The schema makes the command
+    optional: a request for network access can name a host instead. Only the shape with a
+    command is captured; the network one follows the schema."""
+    if params.get("command"):
+        return params["command"]
+    network = params.get("networkApprovalContext")
+    if network:
+        return f"network access: {network['protocol']} {network['host']}"
+    return f"an action Codex did not describe (item {params['itemId']})"
+
+
 def guardian_event(completed: dict) -> dict:
     """The core event the override method takes, assembled from the completed-review
     notification as Codex's TUI assembles it; fields the TUI leaves empty are omitted.
@@ -261,7 +273,9 @@ class Approvals:
             return
         # The item id is unique for the life of the item, so it survives a daemon and
         # bridge restart; the epoch:id fallback is only for a request that carries none.
-        token = token_for(params.get("itemId") or f"{self.bridge.daemon.epoch}:{request_id}")
+        # One item can ask several times (a subcommand, or input to a running process), and
+        # each of those carries an approvalId of its own.
+        token = token_for(params.get("approvalId") or params.get("itemId") or f"{self.bridge.daemon.epoch}:{request_id}")
         already = next((p for p in self.pending(thread) if p.token == token), None)
         if already is not None:
             # A pending request is re-sent whole on a new subscription after the connection
@@ -279,10 +293,10 @@ class Approvals:
             return
         record = Pending(
             token=token, asker=thread.thread_id,
-            turn_id=params["turnId"], command=params["command"], cwd=params["cwd"],
-            rationale=params["reason"], risk_level=None, review_completed_params=None,
+            turn_id=params["turnId"], command=requested_action(params), cwd=params.get("cwd") or "",
+            rationale=params.get("reason") or "no reason given", risk_level=None, review_completed_params=None,
             since=self.clock(), resolved=False, kind="request", request_id=request_id, epoch=self.bridge.daemon.epoch,
-            available_decisions=params["availableDecisions"],
+            available_decisions=params.get("availableDecisions"),
         )
         self._add(thread, record)
         log.warning("%s asks approval for %r (token %s)", thread.name, record.command, record.token)
@@ -467,7 +481,7 @@ class Approvals:
         self._store(thread, [p for p in self.pending(thread) if p.token != record.token])
         text = (
             f'The approval request in "{thread.name}" (token {record.token}) for `{record.command}` was lost when the connection to Codex dropped, '
-            "and the thread is no longer waiting on it. Send the thread a new instruction to try again."
+            "and the thread is no longer waiting on it. It asks again if its work still needs the action."
         )
         log.warning("approval request %s lost with its connection; %s is no longer waiting on it", record.token, thread.name)
         self.bridge._spawn(self.bridge.deliver_to_spawner(thread, text), "antiphon-approval-notice")
