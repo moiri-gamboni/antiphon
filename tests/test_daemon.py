@@ -408,6 +408,7 @@ def test_thread_start_keeps_the_thread_when_naming_it_fails(tmp_path):
             return await h.daemon.thread_start("/tmp/work", "helper", read_only=False, model=None)
 
     result = run(body())
+        "config": {"features.omit_skill_descriptions": False},
     assert result["thread"]["id"] == THREAD_ID
 
 
@@ -452,7 +453,8 @@ def test_thread_resume_carries_instructions_only_when_given(tmp_path):
             return [r["params"] for r in h.fake.received("thread/resume")]
 
     assert run(body()) == [{"threadId": THREAD_ID, "excludeTurns": True},
-                           {"threadId": THREAD_ID, "excludeTurns": True, "developerInstructions": "custom"}]
+                           {"threadId": THREAD_ID, "excludeTurns": True, "developerInstructions": "custom",
+                            "config": {"features.omit_skill_descriptions": False}}]
 
 
 def test_turn_start_sends_the_effort_only_when_given(tmp_path):
@@ -638,7 +640,8 @@ def test_deliver_resumes_an_unloaded_thread_with_the_instructions_it_was_given(t
             await deliver(h.daemon, THREAD_ID, "carry on", None, instructions="custom")
             return h.fake.received("thread/resume")[0]["params"]
 
-    assert run(body()) == {"threadId": THREAD_ID, "excludeTurns": True, "developerInstructions": "custom"}
+    assert run(body()) == {"threadId": THREAD_ID, "excludeTurns": True, "developerInstructions": "custom",
+                           "config": daemon_mod.THREAD_CONFIG}
 
 
 def test_deliver_resumes_when_turn_start_reports_the_thread_not_found(tmp_path):

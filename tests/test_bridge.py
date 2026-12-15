@@ -13,7 +13,7 @@ import pytest
 from antiphon import ipc
 from antiphon.bridge import IDLE_DETAIL_CHARS, AlreadyRunning, Bridge
 from antiphon.callers import Caller
-from antiphon.codex.daemon import HEADLESS_INSTRUCTIONS
+from antiphon.codex.daemon import HEADLESS_INSTRUCTIONS, THREAD_CONFIG
 from fake_claude import FakeClaude, captured_frames, send_frame
 from fake_daemon import FakeDaemon, load_fixture
 
@@ -660,7 +660,7 @@ def test_after_a_daemon_restart_the_resume_carries_the_threads_instructions(shor
             await until(lambda: len(rig.fake.received("thread/resume")) == 1)
             return rig.fake.received("thread/resume")[0]["params"]
 
-    assert run(body()) == {"threadId": THREAD_ID, "excludeTurns": True, "developerInstructions": HEADLESS_INSTRUCTIONS + "\n\nAnswer in French."}
+    assert run(body()) == {"threadId": THREAD_ID, "excludeTurns": True, "developerInstructions": HEADLESS_INSTRUCTIONS + "\n\nAnswer in French.", "config": THREAD_CONFIG}
 
 
 def test_a_raising_sweep_does_not_kill_the_reconcile_loop(short_tmp):
@@ -1026,7 +1026,7 @@ def test_an_unloaded_thread_is_resumed_with_the_instructions_it_was_started_with
             await rig.bridge.dispatch("send", {"target": "helper", "text": "again"}, HUMAN)
             return rig.fake.received("thread/resume")[-1]["params"]
 
-    assert run(body()) == {"threadId": THREAD_ID, "excludeTurns": True, "developerInstructions": HEADLESS_INSTRUCTIONS + "\n\nAnswer in French."}
+    assert run(body()) == {"threadId": THREAD_ID, "excludeTurns": True, "developerInstructions": HEADLESS_INSTRUCTIONS + "\n\nAnswer in French.", "config": THREAD_CONFIG}
 
 
 def test_adopted_thread_closed_is_removed(short_tmp):
@@ -1134,7 +1134,7 @@ def test_resume_rehosts_a_stopped_thread_under_the_caller(short_tmp):
     result, thread, stopped, params = run(body())
     assert result == {"name": "helper", "thread_id": THREAD_ID}
     # The daemon lists nothing loaded, so the resume rebuilds the thread and carries its instructions.
-    assert params == {"threadId": THREAD_ID, "excludeTurns": True, "developerInstructions": HEADLESS_INSTRUCTIONS}
+    assert params == {"threadId": THREAD_ID, "excludeTurns": True, "developerInstructions": HEADLESS_INSTRUCTIONS, "config": THREAD_CONFIG}
     assert (thread.spawner, thread.origin, thread.status, thread.read_only) == (CLAUDE.claude_session_id, "spawned", "idle", False)
     assert stopped == {}
 
@@ -1152,7 +1152,7 @@ def test_resume_after_stop_sends_the_instructions_the_thread_was_started_with(sh
     kept, params, instructions, left = run(body())
     expected = HEADLESS_INSTRUCTIONS + "\n\nAnswer in French."
     assert kept == {THREAD_ID: expected}
-    assert params == {"threadId": THREAD_ID, "excludeTurns": True, "developerInstructions": expected}
+    assert params == {"threadId": THREAD_ID, "excludeTurns": True, "developerInstructions": expected, "config": THREAD_CONFIG}
     # Rehosted, the thread carries them again for the next resume that rebuilds it.
     assert instructions == expected
     assert left == {}

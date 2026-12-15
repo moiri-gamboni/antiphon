@@ -120,6 +120,8 @@ The bridge hands the daemon these directories with `skills/extraRoots/set` whene
 
 Claude Code skills are written for its tools. The developer instructions of each thread antiphon starts map them to Codex's: the Skill tool to opening the named skill, Agent to `spawn_agent`, SendMessage to `send_message` or `antiphon send`, AskUserQuestion to asking the spawner, `${CLAUDE_PLUGIN_ROOT}` and `${CLAUDE_SKILL_DIR}` to their directories, and a `` !`command` `` line to running it. A skill that depends on something with no Codex counterpart (an MCP server only Claude Code has, a Claude Code hook) still loads, and that step fails in the thread.
 
+Codex leaves skill descriptions out of what a thread sees since 0.176, which has it pick skills by name alone. Threads antiphon starts get the descriptions back (`features.omit_skill_descriptions = false` in the thread's own configuration); how many tokens that costs each thread depends on how many skills you have. A Codex session a human started follows `~/.codex/config.toml`.
+
 ## Running your Claude Code hooks in Codex
 
 A PreToolUse guard you already run under Claude Code (deny `rm -rf`, deny ad-hoc writes to some API, ask before touching a directory) runs unchanged on the Codex threads antiphon spawns and on any other Codex session on the machine. `antiphon hook run` translates Codex's hook input and output to Claude Code's, field by field. To install one guard:

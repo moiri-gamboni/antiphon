@@ -47,6 +47,14 @@ START_COMMAND = ["codex", "app-server", "daemon", "start"]
 
 INTERNAL_ERROR = -32603  # JSON-RPC: the handler failed
 
+# The `data` of the error a daemon on its way down answers new turns and threads with, for
+# up to a minute while it lets running turns finish (daemon-draining.jsonl).
+SHUTTING_DOWN = {"reason": "serverShuttingDown"}
+
+# Codex leaves skill descriptions out of what a thread sees unless told otherwise, and a
+# thread that sees names alone picks skills by name.
+THREAD_CONFIG = {"features.omit_skill_descriptions": False}
+
 # Streaming deltas would arrive several times a second per active thread and
 # the bridge only acts on completed items, so the daemon is asked not to send them.
 OPT_OUT_NOTIFICATIONS = [
@@ -194,6 +202,7 @@ class Daemon:
         if model is not None:
             params["model"] = model
         result = await self.request("thread/start", params)
+            "config": THREAD_CONFIG,
         try:
             await self.set_name(result["thread"]["id"], name)
         except DaemonError as e:
@@ -215,12 +224,14 @@ class Daemon:
         `excludeTurns` leaves the history out of the reply: Codex deprecates sending it whole,
         and the one turn the bridge reads comes from `thread/turns/list`."""
         params = {"threadId": thread_id, "excludeTurns": True}
+        `THREAD_CONFIG` goes with them, since the rebuilt session reads its config anew too.
         if instructions is not None:
             params["developerInstructions"] = instructions
         return await self.request("thread/resume", params)
 
     async def set_skill_roots(self, roots: list[str]) -> dict:
         """Replace the daemon-wide list of extra skill directories every thread can load."""
+            params["config"] = THREAD_CONFIG
         return await self.request("skills/extraRoots/set", {"extraRoots": roots})
 
     async def thread_read(self, thread_id: str) -> dict:
