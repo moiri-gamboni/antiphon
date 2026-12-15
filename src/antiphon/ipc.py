@@ -72,7 +72,15 @@ async def serve(path: str, handler, extra=None) -> asyncio.AbstractServer:
         try:
             line = await reader.readline()
             log.debug("ipc request: %s", line)
-            reply = await _reply(line, writer)
+            try:
+                caller_pid = peer_pid(writer.get_extra_info("socket"))
+            except OSError as e:
+                # macOS no longer names the process at the other end once it has hung up.
+                # Nobody is left to answer, and a request with no pid would be taken for
+                # a human's, so it is not run.
+                log.debug("client hung up before it could be identified: %r", e)
+                return
+            reply = await _reply(line, caller_pid)
             if extra is not None:
                 reply.update(extra())
             log.debug("ipc reply: %s", reply)
@@ -86,7 +94,7 @@ async def serve(path: str, handler, extra=None) -> asyncio.AbstractServer:
         finally:
             writer.close()
 
-    async def _reply(line: bytes, writer: asyncio.StreamWriter) -> dict:
+    async def _reply(line: bytes, caller_pid: int | None) -> dict:
         try:
             request = json.loads(line)
             version, op, args = request["v"], request["op"], request["args"]
@@ -94,7 +102,6 @@ async def serve(path: str, handler, extra=None) -> asyncio.AbstractServer:
             return _error("bad_request", f"request is not a versioned op envelope: {e!r}")
         if version != PROTOCOL_VERSION:
             return _error("version", f"request is protocol version {version}, this bridge speaks {PROTOCOL_VERSION}")
-        caller_pid = peer_pid(writer.get_extra_info("socket"))
         try:
             return {"ok": True, "result": await handler(op, args, caller_pid)}
         except IpcError as e:

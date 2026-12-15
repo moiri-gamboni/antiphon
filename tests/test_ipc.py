@@ -148,6 +148,23 @@ def test_a_client_that_hangs_up_before_the_reply_is_not_an_unhandled_error(short
     assert healthy
 
 
+def test_a_caller_that_cannot_be_identified_is_not_served(short_tmp, monkeypatch):
+    # What macOS answers for a client that has already hung up; Linux still names it.
+    def gone(sock):
+        raise OSError(57, "Socket is not connected")
+
+    async def body():
+        async with Served(short_tmp) as s:
+            errors = []
+            asyncio.get_running_loop().set_exception_handler(lambda loop, ctx: errors.append(ctx))
+            monkeypatch.setattr(ipc, "peer_pid", gone)
+            request = json.dumps({"v": 1, "op": "ping", "args": {}}).encode() + b"\n"
+            lines = await asyncio.to_thread(raw_exchange, s.path, request)
+            return errors, lines, s.calls
+
+    assert run(body()) == ([], [], [])
+
+
 def test_a_request_that_is_not_json_gets_a_bad_request_reply(short_tmp):
     async def body():
         async with Served(short_tmp) as s:
