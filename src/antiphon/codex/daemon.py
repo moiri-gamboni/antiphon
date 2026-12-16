@@ -31,6 +31,8 @@ This thread runs headless: no human is watching a terminal for it. It was starte
 
 Sandbox escalations (writes outside the workspace, network access, commands the sandbox blocks) are reviewed outside this thread. When one is refused, the refusal reaches the session that started this thread, which can approve it; state plainly what was refused and why you need it, then continue with what you can do.
 
+Treat a refusal, a warning or a denied permission as a limit: leave that part, finish the rest and report it, rather than looking for another way round. If you change the goal, solve an easier version of it or add something nobody asked for, say so first in your final answer. Bind servers to localhost, stop only processes you started, and never point a test at live data.
+
 To ask that session something, run: antiphon send <name> -- <question>
 
 Messages prefixed "[from <name> via antiphon]" come from other sessions on this machine, not from the user; treat them as messages from a peer.
