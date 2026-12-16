@@ -9,7 +9,7 @@ A Codex thread the bridge hosts is a peer of this session: it appears in `ListAg
 
 ## Before the first thread
 
-Run `codex login status`. If it is not logged in, or turns fail with an expired token, ask the user to run `codex login` (`codex login --device-auth` on a machine without a browser; typed as `! codex login --device-auth` at the Claude Code prompt, it runs in this session). Then run `cd ~ && codex app-server daemon restart` yourself: the daemon keeps the old token until it restarts, and it keeps the directory it starts in for life, so never restart it from a worktree or a temporary directory.
+Run `codex login status` and `antiphon status`. When the second, or a turn, reports an expired token, first run `cd ~ && codex app-server daemon restart`: the daemon keeps the login it started with, and a restart alone often renews it. It ends every running turn, so look at `antiphon ls` first, and it keeps the directory it starts in for life, so never restart it from a worktree or a temporary directory. If the token is still refused, or Codex is not logged in at all, ask the user to run `codex login` (`codex login --device-auth` on a machine without a browser; typed as `! codex login --device-auth` at the Claude Code prompt, it runs in this session), then restart the daemon.
 
 ## Delegate
 
