@@ -140,11 +140,14 @@ path, action = sys.argv[1], sys.argv[2]
 hook = os.environ["HOOK"]
 data = json.load(open(path)) if os.path.exists(path) else {}
 groups = data.setdefault("hooks", {}).setdefault("PreToolUse", [])
-for group in groups:
-    group["hooks"] = [h for h in group.get("hooks", []) if h.get("command") != hook]
-groups[:] = [g for g in groups if g.get("hooks")]
-if action == "add":
+ours = (hook, hook + " --hooks-only")
+installed = any(h.get("command") in ours for group in groups for h in group.get("hooks", []))
+if action == "add" and not installed:
     groups.append({"matcher": "Bash", "hooks": [{"type": "command", "command": hook, "timeout": 5}]})
+if action == "remove":
+    for group in groups:
+        group["hooks"] = [h for h in group.get("hooks", []) if h.get("command") not in ours]
+    groups[:] = [g for g in groups if g.get("hooks")]
 if not groups:
     del data["hooks"]["PreToolUse"]
 if not data["hooks"]:

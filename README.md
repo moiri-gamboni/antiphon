@@ -78,6 +78,8 @@ An approval that arrives as a message is decided by the receiving Claude, and a 
   {"type": "command", "command": "<repo>/hooks/approve-ask.sh", "timeout": 5}]}]}}
 ```
 
+With `--hooks-only` after the path, it prompts only when the session approves a call that one of your own Claude hooks held in a thread by answering `ask` ([below](#running-your-claude-code-hooks-in-codex)), so a question your hook meant for you reaches you; the session still settles the reviewer's denials itself.
+
 ## From a Codex thread
 
 Inside a thread the bridge hosts, `antiphon ls` starts with `you are <name>`; `antiphon send <name> -- <text>` messages a Claude Code session or another thread; `antiphon notify <name>` brings `Peer <name> is idle: <summary>` back as a turn; `antiphon name <new>` renames the thread; `antiphon start --claude` starts a Claude Code session of its own (next section). Codex's built-in multi-agent tools reach only the thread's own sub-agents, and the Codex skill introduces each verb by analogy with one of them. A thread may drive, stop and answer for the threads and sessions it started; everything else accepts only its messages.
