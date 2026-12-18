@@ -859,11 +859,13 @@ def test_a_turn_a_daemon_restart_cut_off_is_carried_on_and_the_wait_gets_its_ans
             waiting = asyncio.create_task(rig.bridge.dispatch("wait", {"target": "helper", "timeout": 5}, HUMAN))
             await asyncio.sleep(0.05)
             rig.fake.replies["thread/turns/list"] = restarted_mid_turn()
+            rig.fake.replies["turn/start"] = start_turn_reply("continued")
             await rig.fake.drop()
-            await until(lambda: len(rig.fake.received("turn/start")) == 2)
-            await until(lambda: rig.bridge.state.threads[THREAD_ID].status == "busy")
+            await until(lambda: rig.bridge.state.threads[THREAD_ID].active_turn_id == "continued")
+            assert len(rig.fake.received("turn/start")) == 2
+            assert rig.bridge.state.threads[THREAD_ID].status == "busy"
             still_waiting = not waiting.done()
-            await rig.fake.notify("turn/completed", completion(TURN_ID))
+            await rig.fake.notify("turn/completed", completion("continued"))
             return still_waiting, await asyncio.wait_for(waiting, 5), rig.fake.received("turn/start")[1]["params"]
 
     still_waiting, result, carried_on = run(body())
