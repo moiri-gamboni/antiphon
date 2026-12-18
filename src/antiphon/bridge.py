@@ -56,6 +56,7 @@ REQUIRED_ARGS = {
     "send": ("target", "text"),
     "interrupt": ("target",),
     "wait": ("target",),
+    "feed": ("target",),
     "stop": ("target",),
     "resume": ("target",),
     "name": ("new",),
@@ -297,6 +298,7 @@ class Bridge:
             "send": self.op_send,
             "interrupt": self.op_interrupt,
             "wait": self.op_wait,
+            "feed": self.op_feed,
             "status": self.op_status,
             "usage": self.op_usage,
             "ls": self.op_ls,
@@ -650,6 +652,7 @@ class Bridge:
             thread.last_error = {"message": (turn.get("error") or {}).get("message", ""), "at": time.time()}
         self._set_status(thread, "idle")
         self.save()
+        self._wake_feed(thread.thread_id)
         self._wake_waiters(thread.thread_id, status, final)
         self._spawn(self._announce_turn_end(thread, final), "antiphon-turn-end")
         self._spawn(self._deliver_queued(thread), "antiphon-queued")
@@ -742,6 +745,7 @@ class Bridge:
         if thread.status == status:
             return
         thread.status = status
+        self._wake_feed(thread.thread_id)
         if thread.thread_id in self.children:
             self._spawn(self._child_cmd(thread, cmd="status", status=status), "antiphon-child-status")
 
@@ -1301,6 +1305,18 @@ class Bridge:
             self._record_spawner(thread)
             await self.ensure_peer(thread)
         reply = {"name": name, "thread_id": thread_id, "cwd": cwd}
+        if args.get("prompt") is not None:
+            # The thread already exists. Give the caller its address even if the brief failed.
+            context = f"started {name} ({thread_id}), but could not confirm delivery of the prompt"
+            try:
+                delivery = await self._deliver_into(thread, args["prompt"])
+            except DaemonError as e:
+                raise IpcError("delivery_rejected", f"{context}: {e}", e.error) from e
+            except IpcError as e:
+                raise IpcError(e.kind, f"{context}: {e}", e.raw) from e
+            except (TransportClosed, TimeoutError, DaemonUnavailable) as e:
+                raise IpcError("daemon_unreachable", f"{context}: {e!r}") from e
+            reply["turn_id"] = delivery.turn_id
         if skills_warning:
             reply["skills_warning"] = skills_warning
         return reply
@@ -1432,6 +1448,27 @@ class Bridge:
         else:
             status, final = thread.outcome or thread.status, thread.final
         return {"status": status, "final": final, "thread_id": thread.thread_id}
+
+    async def op_feed(self, args: dict, caller: Caller) -> dict:
+        thread = self.resolve(args["target"])
+        thread_id = thread.thread_id
+        after = args.get("after")
+        lines, cursor, gap = self.activity.after(thread_id, after)
+        wait = args.get("wait", 0)
+        if wait > 0 and not lines and not gap:
+            event = self._feed_events.setdefault(thread_id, asyncio.Event())
+            try:
+                await asyncio.wait_for(event.wait(), wait)
+            except TimeoutError:
+                pass  # An unchanged snapshot is a successful poll.
+            if self.state.threads.get(thread_id) is not thread:
+                raise IpcError("stopped", f"{thread_id} was stopped while waiting for activity")
+            lines, cursor, gap = self.activity.after(thread_id, after)
+        return {
+            "thread_id": thread_id, "status": thread.status, "active_turn_id": thread.active_turn_id,
+            "pending": sum(not p["resolved"] for p in thread.pending), "ended": self.turn_end(thread),
+            "lines": lines, "cursor": cursor, "gap": gap,
+        }
 
     async def op_status(self, args: dict, caller: Caller) -> dict:
         target = args.get("target")

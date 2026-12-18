@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import shlex
 import subprocess
@@ -168,6 +169,9 @@ def read_instructions(path: str) -> str:
 
 
 def verb_start(args, client: Client) -> int:
+    if args.json and (args.wait or args.visible or args.claude):
+        print("antiphon: --json cannot be combined with --wait, --visible or --claude", file=sys.stderr)
+        return 2
     misplaced = _misplaced_option(args.prompt)
     if misplaced is not None:
         print(f'antiphon: {misplaced} goes before the --: antiphon start {misplaced} -- "<brief>"', file=sys.stderr)
@@ -195,17 +199,26 @@ def verb_start(args, client: Client) -> int:
         "cwd": os.path.abspath(args.cwd), "name": args.name, "read_only": args.read_only, "model": args.model,
         "effort": args.effort, "report": not args.no_report, "worktree": args.worktree,
         "review_by_parent": args.review_by_parent, "instructions": instructions,
+        "prompt": " ".join(args.prompt) if args.prompt else None,
     })
+    if args.prompt and "turn_id" not in result:
+        print(f"antiphon: started {result['name']} ({result['thread_id']}), but the bridge did not confirm the prompt. "
+              "Update and restart the bridge before sending more work.", file=sys.stderr)
+        return 2
+    warning = result.pop("skills_warning", None)
+    if warning:
+        print(f"antiphon: {warning}", file=sys.stderr)
+    if args.json:
+        print(json.dumps(result))
+        return 0
     print(f"started {result['name']} ({result['thread_id']}) in {result['cwd']}")
-    if result.get("skills_warning"):
-        print(f"antiphon: {result['skills_warning']}", file=sys.stderr)
     if args.visible:
         attached = _attach(client, result["thread_id"], result["name"], result["cwd"])
         if attached != 0:
             return attached
     if not args.prompt:
         return 0
-    return _send(client, result["thread_id"], " ".join(args.prompt), args.wait, args.timeout)
+    return _print_turn(client, result, args.wait, args.timeout)
 
 
 def _start_claude(args, client: Client, instructions: str | None) -> int:
@@ -234,6 +247,9 @@ def _start_claude(args, client: Client, instructions: str | None) -> int:
 
 
 def verb_send(args, client: Client) -> int:
+    if args.json and (args.wait or args.queue):
+        print("antiphon: --json cannot be combined with --wait or --queue", file=sys.stderr)
+        return 2
     misplaced = _misplaced_option(args.text)
     if misplaced is not None:
         print(f'antiphon: {misplaced} goes before the --: antiphon send {args.target} {misplaced} -- "<text>"', file=sys.stderr)
@@ -241,11 +257,10 @@ def verb_send(args, client: Client) -> int:
     if args.queue and args.wait:
         print("antiphon: --wait would return the running turn's answer, not the queued one's; drop one of --queue and --wait", file=sys.stderr)
         return 2
-    return _send(client, args.target, " ".join(args.text), args.wait, args.timeout, args.queue)
-
-
-def _send(client: Client, target: str, text: str, wait: bool, timeout: float | None, queue: bool = False) -> int:
-    result = client.call("send", {"target": target, "text": text, "queue": queue})
+    result = client.call("send", {"target": args.target, "text": " ".join(args.text), "queue": args.queue})
+    if args.json:
+        print(json.dumps(result))
+        return 0
     if result["kind"] == "queued":
         print(f"queued on {result['name']}: it becomes a turn of its own when the running one ends")
         return 0
@@ -253,13 +268,26 @@ def _send(client: Client, target: str, text: str, wait: bool, timeout: float | N
         # A labelled peer message: there is no turn of ours to wait for.
         print("sent")
         return 0
-    if result["kind"] == "steered":
+    return _print_turn(client, result, args.wait, args.timeout)
+
+
+def _print_turn(client: Client, result: dict, wait: bool, timeout: float | None) -> int:
+    if result.get("kind") == "steered":
         print(f"steered {result['name']} (turn {result['turn_id']})")
     else:
         print(f"started turn {result['turn_id']} on {result['name']}")
     if not wait:
         return 0
     return _wait(client, result["thread_id"], timeout)
+
+
+def verb_feed(args, client: Client) -> int:
+    if not math.isfinite(args.wait) or args.wait < 0:
+        print("antiphon: --wait needs a finite, non-negative number of seconds", file=sys.stderr)
+        return 2
+    result = client.call("feed", {"target": args.target, "after": args.after, "wait": args.wait}, timeout=args.wait + 5)
+    print(json.dumps(result))
+    return 0
 
 
 def verb_wait(args, client: Client) -> int:
@@ -615,6 +643,7 @@ VERBS = {
     "start": verb_start,
     "send": verb_send,
     "wait": verb_wait,
+    "feed": verb_feed,
     "interrupt": verb_interrupt,
     "status": verb_status,
     "usage": verb_usage,
@@ -675,6 +704,8 @@ def build_parser() -> argparse.ArgumentParser:
     start.add_argument("--visible", action="store_true", help="then attach a terminal to it (see attach)")
     start.add_argument("--wait", action="store_true", help="wait for the prompt's turn and print its final answer (see wait)")
     start.add_argument("--timeout", type=float, help=f"seconds --wait waits (default: {WAIT_DEFAULT_TIMEOUT:g})")
+    start.add_argument("--json", action="store_true", help="print name, thread_id, cwd and (with a prompt) turn_id as JSON "
+                        "(incompatible with --wait, --visible and --claude)")
     start.add_argument("prompt", nargs="*", help="the first turn's prompt; put options (--wait, --timeout) before the --")
 
     send = add_verb(sub, "send", help="steer a busy thread or start a turn on an idle one")
@@ -684,7 +715,15 @@ def build_parser() -> argparse.ArgumentParser:
                            "steering that turn; queued messages run in order, one turn each")
     send.add_argument("--wait", action="store_true", help="wait for the turn and print its final answer (see wait)")
     send.add_argument("--timeout", type=float, help=f"seconds --wait waits (default: {WAIT_DEFAULT_TIMEOUT:g})")
+    send.add_argument("--json", action="store_true", help="print the delivery reply as JSON, including origin for a direct turn "
+                       "(incompatible with --wait and --queue)")
     send.add_argument("text", nargs="+", help="the message; put options (--wait, --timeout) before the --")
+
+    feed = add_verb(sub, "feed", help="print a Codex thread's state, last turn end and activity as JSON in one attempt")
+    feed.add_argument("target")
+    feed.add_argument("--after", metavar="CURSOR", help="only lines after this cursor (default all retained lines)")
+    feed.add_argument("--wait", type=float, default=0, metavar="SECONDS",
+                      help="wait up to this long for a line, status change or turn end (default 0)")
 
     wait = add_verb(sub, "wait", help="wait for the thread's turn, or a Claude Code session's next idle, and print the outcome")
     wait.add_argument("target")
@@ -747,7 +786,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.verb == "hook" and args.hook_verb == "run":
         return verb_hook_run(args, home)
     try:
-        client = connect(home)
+        client = Client(home) if args.verb == "feed" else connect(home)
         return VERBS[args.verb](args, client)
     except IpcError as e:
         print(f"antiphon: {e.message}", file=sys.stderr)

@@ -2905,3 +2905,114 @@ def test_reconcile_recovers_an_unloaded_thread_with_an_active_turn(short_tmp):
             assert rig.bridge.turn_end(thread)["origin"] == COMPLETED_TURN["id"]
 
     run(body())
+
+
+def test_start_failure_after_creation_names_the_thread(short_tmp):
+    async def body():
+        async with Rig(short_tmp) as rig:
+            rig.fake.replies["turn/start"] = {"error": NO_ROLLOUT}
+            with pytest.raises(ipc.IpcError) as failure:
+                await rig.start_thread(prompt="go")
+            assert failure.value.kind == "delivery_rejected"
+            assert "helper" in failure.value.message and THREAD_ID in failure.value.message
+            await rig.bridge.dispatch("stop", {"target": THREAD_ID}, HUMAN)
+
+    run(body())
+
+
+APPROVED = load_fixture("auto-review-approved.jsonl")
+
+
+def test_feed_reports_state_and_lines(short_tmp):
+    async def body():
+        async with Rig(short_tmp) as rig:
+            await rig.start_thread()
+            for message in APPROVED.messages:
+                if message.get("method") in ("turn/started", "turn/completed", "item/started", "item/completed"):
+                    await rig.bridge._on_notification(message["method"], for_thread(message["params"]))
+            feed = await rig.bridge.dispatch("feed", {"target": "helper"}, HUMAN)
+            assert feed.pop("cursor")
+            assert feed == {
+                "thread_id": THREAD_ID, "status": "idle", "active_turn_id": None, "pending": 0, "gap": False,
+                "ended": {"origin": APPROVED.notifications("turn/started")[0]["turn"]["id"],
+                          "status": "completed", "final": "DONE"},
+                "lines": ["thinking", "I’ll create the requested file at that exact path, requesting permission if the sandbox requires it.",
+                          "thinking", "$ touch", "✓ exit 0"],
+            }
+
+    run(body())
+
+
+def test_feed_after_cursor_returns_only_new_lines(short_tmp):
+    async def body():
+        async with Rig(short_tmp) as rig:
+            await rig.start_thread(prompt="go")
+            first = await rig.bridge.dispatch("feed", {"target": THREAD_ID}, HUMAN)
+            assert first["active_turn_id"] == TURN_ID and first["ended"] is None
+            await rig.bridge.on_item_started(for_thread(APPROVED.notifications("item/started")[1]))
+            second = await rig.bridge.dispatch("feed", {"target": THREAD_ID, "after": first["cursor"]}, HUMAN)
+            assert second["lines"] == ["thinking"]
+            again = await rig.bridge.dispatch("feed", {"target": THREAD_ID, "after": second["cursor"]}, HUMAN)
+            assert again["lines"] == [] and not again["gap"]
+
+    run(body())
+
+
+@pytest.mark.parametrize("event", ["line", "status", "end"])
+def test_feed_wait_returns_early(short_tmp, event):
+    async def body():
+        async with Rig(short_tmp) as rig:
+            await rig.start_thread()
+            waiting = asyncio.create_task(rig.bridge.dispatch("feed", {"target": THREAD_ID, "wait": 5}, HUMAN))
+            await asyncio.sleep(0)
+            if event == "line":
+                await rig.bridge.on_item_started(for_thread(APPROVED.notifications("item/started")[1]))
+                assert (await asyncio.wait_for(waiting, 1))["lines"] == ["thinking"]
+            elif event == "status":
+                await rig.bridge.on_thread_status_changed({"threadId": THREAD_ID, "status": {"type": "active"}})
+                assert (await asyncio.wait_for(waiting, 1))["status"] == "busy"
+            else:
+                await rig.bridge.on_turn_completed(completion(TURN_ID))
+                assert (await asyncio.wait_for(waiting, 1))["ended"]["origin"] == TURN_ID
+
+    run(body())
+
+
+def test_feed_wait_times_out_with_no_change(short_tmp):
+    async def body():
+        async with Rig(short_tmp) as rig:
+            await rig.start_thread()
+            clock = asyncio.get_running_loop().time
+            start = clock()
+            feed = await rig.bridge.dispatch("feed", {"target": THREAD_ID, "wait": 0.2}, HUMAN)
+            assert 0.19 <= clock() - start < 1
+            assert feed["lines"] == []
+
+    run(body())
+
+
+def test_feed_counts_unanswered_escalations(short_tmp):
+    async def body():
+        async with Rig(short_tmp) as rig:
+            await rig.start_thread(review_by_parent=True)
+            capture = load_fixture("user-reviewer-request-unanswered.jsonl")
+            request = capture.server_requests("item/commandExecution/requestApproval")[0]
+            await rig.bridge.on_server_request(request["id"], request["method"], for_thread(request["params"]))
+            feed = await rig.bridge.dispatch("feed", {"target": THREAD_ID}, HUMAN)
+            assert feed["pending"] == 1
+
+    run(body())
+
+
+def test_feed_on_a_stopped_thread_fails_like_wait(short_tmp):
+    async def body():
+        async with Rig(short_tmp) as rig:
+            await rig.start_thread()
+            target = {"target": THREAD_ID}
+            await rig.bridge.dispatch("stop", target, HUMAN)
+            for verb in ("feed", "wait"):
+                with pytest.raises(ipc.IpcError) as failure:
+                    await rig.bridge.dispatch(verb, target, HUMAN)
+                assert failure.value.kind == "stopped"
+
+    run(body())

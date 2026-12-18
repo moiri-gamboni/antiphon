@@ -178,10 +178,23 @@ def test_bridge_reconnects_after_the_daemon_drops_the_connection(rig, capsys):
 # --- start, send, wait ------------------------------------------------------------
 
 
-def test_start_with_a_prompt_creates_the_thread_then_sends(rig, capsys):
-    code, out, err = rig.run("start", "-n", "helper", "-C", str(rig.tmp), "--", "reply with one word", capsys=capsys)
+@pytest.mark.parametrize("wait", [False, True])
+def test_start_with_a_prompt_creates_the_thread_then_sends(rig, capsys, wait):
+    flags = []
+    if wait:
+        flags = ["--wait", "--timeout", "3"]
+
+        def finish():
+            rig.daemon.wait_request("turn/start")
+            rig.daemon.notify("turn/completed", for_thread(COMPLETED_NOTICE))
+
+        worker = threading.Thread(target=finish)
+        worker.start()
+    code, out, err = rig.run("start", "-n", "helper", "-C", str(rig.tmp), *flags, "--", "reply with one word", capsys=capsys)
+    if wait:
+        worker.join()
     assert code == 0
-    assert out == f"started helper ({THREAD_ID}) in {rig.tmp}\nstarted turn {TURN_ID} on helper\n"
+    assert out == f"started helper ({THREAD_ID}) in {rig.tmp}\nstarted turn {TURN_ID} on helper\n" + ("DONE\n" if wait else "")
     methods = [r["method"] for r in rig.daemon.requests if r["method"] != "initialize"]
     assert methods.index("thread/start") < methods.index("turn/start")
     assert rig.daemon.received("turn/start")[0]["params"]["input"] == [{"type": "text", "text": "reply with one word"}]
@@ -877,3 +890,99 @@ def test_a_verbs_help_opens_with_what_the_verb_does(argv, capsys):
     out = capsys.readouterr().out
     listed = {"send": "steer a busy thread", "install": "register a Claude Code hook script"}[argv[-1]]
     assert listed in out.split("positional arguments:", 1)[0]
+
+
+def test_start_with_a_prompt_is_one_request(rig, monkeypatch):
+    client = cli.connect(cli.ensure_home())
+    calls = []
+    call = client.call
+
+    def record(op, *args, **kwargs):
+        reply = call(op, *args, **kwargs)
+        calls.append((op, reply))
+        return reply
+
+    monkeypatch.setattr(client, "call", record)
+    args = cli.build_parser().parse_args(["start", "-n", "helper", "-C", str(rig.tmp), "--", "go"])
+    assert cli.verb_start(args, client) == 0
+    [(op, reply)] = calls
+    assert op == "start" and reply["turn_id"] == TURN_ID
+    assert call("status", {"target": THREAD_ID})["active_turn_id"] == TURN_ID
+
+
+def test_start_json_prints_one_object(rig, capsys):
+    code, out, err = rig.run("start", "-n", "helper", "-C", str(rig.tmp), "--json", "--", "go", capsys=capsys)
+    assert code == 0
+    assert json.loads(out) == {"name": "helper", "cwd": str(rig.tmp), "thread_id": THREAD_ID, "turn_id": TURN_ID}
+
+
+def test_start_json_without_a_brief_has_no_turn(rig, capsys):
+    code, out, err = rig.run("start", "-n", "helper", "-C", str(rig.tmp), "--json", capsys=capsys)
+    assert code == 0
+    assert json.loads(out) == {"name": "helper", "cwd": str(rig.tmp), "thread_id": THREAD_ID}
+    assert not rig.daemon.received("turn/start")
+
+
+def test_send_json_prints_one_object(rig, capsys):
+    assert rig.run("start", "-n", "helper", "-C", str(rig.tmp), capsys=capsys)[0] == 0
+    code, out, err = rig.run("send", THREAD_ID, "--json", "--", "go", capsys=capsys)
+    assert code == 0
+    assert json.loads(out) == {"name": "helper", "kind": "started", "thread_id": THREAD_ID,
+                               "turn_id": TURN_ID, "origin": TURN_ID}
+
+
+@pytest.mark.parametrize("verb,flag", [
+    ("start", "--wait"), ("start", "--visible"), ("start", "--claude"),
+    ("send", "--wait"), ("send", "--queue"),
+])
+def test_json_is_refused_with_wait(tmp_path, capsys, verb, flag):
+    target = ["helper"] if verb == "send" else []
+    args = cli.build_parser().parse_args([verb, *target, "--json", flag, "--", "go"])
+    client = RecordingClient(tmp_path)
+    assert cli.VERBS[verb](args, client) == 2
+    out, err = capsys.readouterr()
+    assert "--json" in err and flag in err
+    assert not out and not client.calls
+
+
+def test_feed_prints_one_object_and_accepts_a_cursor(rig, capsys):
+    assert rig.run("start", "-n", "helper", "-C", str(rig.tmp), capsys=capsys)[0] == 0
+    code, out, err = rig.run("feed", "helper", capsys=capsys)
+    assert code == 0
+    cursor = json.loads(out)["cursor"]
+    message = load_fixture("auto-review-approved.jsonl").notifications("item/started")[1]
+    rig.daemon.notify("item/started", for_thread(message))
+    code, out, err = rig.run("feed", THREAD_ID, "--after", cursor, "--wait", "1", capsys=capsys)
+    assert code == 0
+    assert json.loads(out)["lines"] == ["thinking"]
+
+
+def test_feed_makes_one_attempt_when_the_bridge_is_gone(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("ANTIPHON_HOME", str(tmp_path))
+    calls = []
+
+    def lost(path, op, args, timeout):
+        calls.append(op)
+        raise ipc.BridgeUnreachable("gone")
+
+    monkeypatch.setattr(ipc, "call_raw", lost)
+    monkeypatch.setattr(cli, "spawn_bridge", lambda home: pytest.fail("unexpected bridge start"))
+    assert cli.main(["feed", "helper"]) == 1
+    assert calls == ["feed"]
+    assert "gone" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("seconds", ["-1", "nan", "inf"])
+def test_feed_refuses_an_invalid_wait(tmp_path, seconds, capsys):
+    args = cli.build_parser().parse_args(["feed", "helper", "--wait", seconds])
+    assert cli.verb_feed(args, RecordingClient(tmp_path)) == 2
+    assert "--wait" in capsys.readouterr().err
+
+
+def test_start_with_a_prompt_reports_an_old_bridge_that_ignored_it(tmp_path, capsys):
+    client = RecordingClient(tmp_path, start={"name": "helper", "thread_id": THREAD_ID, "cwd": "/work"})
+    args = cli.build_parser().parse_args(["start", "--json", "--", "go"])
+    assert cli.verb_start(args, client) == 2
+    out, err = capsys.readouterr()
+    assert not out and "helper" in err and THREAD_ID in err and "restart" in err
+    assert len(client.calls) == 1
