@@ -1040,6 +1040,39 @@ def test_visible_start_reports_the_turn_before_a_failed_attach(tmp_path, capsys,
     assert cli.verb_start(args, client) == 2
 
 
+@pytest.mark.parametrize("failure", ["spawn", "missing_id"])
+def test_start_reports_a_stoppable_thread_after_setup_failure(short_tmp, capsys, monkeypatch, failure):
+    from antiphon.bridge import PeerChild
+    from test_bridge import Rig
+
+    async def fail_spawn(child):
+        raise OSError("cannot open peer log")
+
+    async def body():
+        async with Rig(short_tmp) as rig:
+            monkeypatch.setenv("ANTIPHON_HOME", str(rig.home))
+            if failure == "spawn":
+                monkeypatch.setattr(PeerChild, "spawn", fail_spawn)
+                session = FakeClaude(rig.sessions_dir, short_tmp / "socks")
+            else:
+                # Corrupt the captured reply to exercise a missing required field.
+                reply = copy.deepcopy(TURN_STARTED)
+                del reply["turn"]["id"]
+                rig.fake.replies["turn/start"] = {"result": reply}
+            try:
+                code = await asyncio.to_thread(cli.main, ["start", "-n", "helper", "--json", "--", "go"])
+                out, err = capsys.readouterr()
+                assert code == 1 and not out
+                assert THREAD_ID in err and "helper" in err
+                assert await asyncio.to_thread(cli.main, ["stop", THREAD_ID]) == 0
+                assert THREAD_ID not in rig.bridge.state.threads
+            finally:
+                if failure == "spawn":
+                    session.close()
+
+    asyncio.run(body())
+
+
 def test_stalled_prompt_delivery_reports_created_thread(short_tmp, capsys, monkeypatch):
     from test_bridge import Rig
 

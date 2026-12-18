@@ -25,6 +25,7 @@ import sys
 import time
 import uuid
 from collections import deque
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -87,6 +88,24 @@ RECOVERED_TURNS = 5  # how far back to look for the turn that was running; messa
 
 class AlreadyRunning(Exception):
     """Another bridge answers on the control socket."""
+
+
+@contextmanager
+def _after_creation(thread: ThreadState, failure: str):
+    """Every start error after registration must tell the caller what to stop."""
+    context = f"started {thread.name} ({thread.thread_id}), but {failure}"
+    try:
+        yield
+    except DaemonError as e:
+        raise IpcError("delivery_rejected", f"{context}: {e}", e.error) from e
+    except IpcError as e:
+        raise IpcError(e.kind, f"{context}: {e}", e.raw) from e
+    except (TransportClosed, TimeoutError, DaemonUnavailable) as e:
+        raise IpcError("daemon_unreachable", f"{context}: {e!r}") from e
+    except Exception as e:
+        # Preserve the IPC handler's traceback and internal error classification.
+        log.exception(context)
+        raise IpcError("internal", f"{context}: {e!r}") from e
 
 
 @dataclass
@@ -1421,25 +1440,18 @@ class Bridge:
                 instructions=instructions,
             )
             self.state.threads[thread_id] = thread
-            # thread/start subscribes the connection that made it.
-            self.subscribed[thread_id] = d.epoch
-            self.save()
-            self._record_spawner(thread)
-            await self.ensure_peer(thread)
+            with _after_creation(thread, "could not finish setup"):
+                # thread/start subscribes the connection that made it.
+                self.subscribed[thread_id] = d.epoch
+                self.save()
+                self._record_spawner(thread)
+                await self.ensure_peer(thread)
         reply = {"name": name, "thread_id": thread_id, "cwd": cwd}
         if args.get("prompt") is not None:
-            # The thread already exists. Give the caller its address even if the brief failed.
-            context = f"started {name} ({thread_id}), but could not confirm delivery of the prompt"
-            try:
+            with _after_creation(thread, "could not confirm delivery of the prompt"):
                 async with asyncio.timeout_at(deadline):
                     delivery = await self._deliver_into(thread, args["prompt"])
-            except DaemonError as e:
-                raise IpcError("delivery_rejected", f"{context}: {e}", e.error) from e
-            except IpcError as e:
-                raise IpcError(e.kind, f"{context}: {e}", e.raw) from e
-            except (TransportClosed, TimeoutError, DaemonUnavailable) as e:
-                raise IpcError("daemon_unreachable", f"{context}: {e!r}") from e
-            reply["turn_id"] = delivery.turn_id
+                reply["turn_id"] = delivery.turn_id
         if skills_warning:
             reply["skills_warning"] = skills_warning
         return reply
