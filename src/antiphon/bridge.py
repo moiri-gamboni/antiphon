@@ -26,7 +26,7 @@ import uuid
 from collections import deque
 from pathlib import Path
 
-from antiphon import callers, ipc, peers
+from antiphon import activity, callers, ipc, peers
 from antiphon.callers import Caller
 from antiphon.claude import launch as launch_mod
 from antiphon.claude import registry
@@ -280,6 +280,8 @@ class Bridge:
         self._holding_queue: set[str] = set()  # threads whose queue must not move: a message is going out, or a stop is under way
         self._carried_on: set[str] = set()  # threads already told to carry on, until a turn of theirs ends
         self._context: dict[str, str] = {}  # thread id -> how full its context was after its last model call
+        self.activity = activity.Log()
+        self._feed_events: dict[str, asyncio.Event] = {}
         self._turn_waiters: dict[str, list[asyncio.Future]] = {}
         self.last_reconcile: float | None = None
         self._reconcile_lock = asyncio.Lock()
@@ -305,6 +307,8 @@ class Bridge:
         self.notifications = {
             "thread/started": self.on_thread_started,
             "thread/status/changed": self.on_thread_status_changed,
+            "item/started": self.on_item_started,
+            "item/completed": self.on_item_completed,
             "turn/started": self.on_turn_started,
             "turn/completed": self.on_turn_completed,
             "thread/closed": self.on_thread_closed,
@@ -571,6 +575,25 @@ class Bridge:
         else:
             return
         self.save()
+
+    def _wake_feed(self, thread_id: str) -> None:
+        event = self._feed_events.pop(thread_id, None)
+        if event is not None:
+            event.set()
+
+    def _record_item(self, method: str, params: dict) -> None:
+        thread_id = params["threadId"]
+        if thread_id in self.state.threads:
+            line = activity.line(method, params["item"])
+            if line is not None:
+                self.activity.add(thread_id, line)
+                self._wake_feed(thread_id)
+
+    async def on_item_started(self, params) -> None:
+        self._record_item("item/started", params)
+
+    async def on_item_completed(self, params) -> None:
+        self._record_item("item/completed", params)
 
     async def on_turn_started(self, params) -> None:
         thread = self.state.threads.get(params["threadId"])
@@ -949,6 +972,8 @@ class Bridge:
         for text in thread.queued:
             log.warning("%s went away with a message still queued: %.200s", thread.name, text)
         self.state.threads.pop(thread.thread_id, None)
+        self.activity.drop(thread.thread_id)
+        self._wake_feed(thread.thread_id)
         await self._child_exited(thread)
         self.subscribed.pop(thread.thread_id, None)
         self._context.pop(thread.thread_id, None)
