@@ -2851,7 +2851,7 @@ def test_recovery_runs_for_an_idle_thread_with_an_active_turn(short_tmp):
 
 
 @pytest.mark.parametrize("collision", ["thread", "session"])
-def test_a_full_thread_id_wins_over_a_name(short_tmp, collision):
+def test_a_full_thread_id_wins_over_a_name(short_tmp, collision, request):
     from antiphon.state import SessionState
 
     async def body():
@@ -2860,14 +2860,21 @@ def test_a_full_thread_id_wins_over_a_name(short_tmp, collision):
             rig.fake.replies["thread/start"] = second_thread_reply()
             await rig.start_thread(name="child", caller=CODEX_ME)
             if collision == "thread":
-                await rig.bridge.dispatch("name", {"target": "helper", "new": OTHER_ID}, HUMAN)
+                # A name saved before the bridge reserved thread ids.
+                rig.bridge.state.threads[THREAD_ID].name = OTHER_ID
             else:
-                rig.bridge.state.sessions["session"] = SessionState("session", OTHER_ID, "/work", "human")
+                claude = FakeClaude(rig.sessions_dir, short_tmp / "socks", name=OTHER_ID)
+                request.addfinalizer(claude.close)
+                sid = claude.record["sessionId"]
+                rig.bridge.state.sessions[sid] = SessionState(sid, OTHER_ID, "/work", "human")
             target = {"target": OTHER_ID}
             assert (await rig.bridge.dispatch("status", target, HUMAN))["thread_id"] == OTHER_ID
             assert (await rig.bridge.dispatch("wait", target, HUMAN))["thread_id"] == OTHER_ID
-            sent = await rig.bridge.dispatch("send", {**target, "text": "go", "queue": True}, CODEX_ME)
+            sent = await rig.bridge.dispatch("send", {**target, "text": "go"}, CODEX_ME)
             assert sent["thread_id"] == OTHER_ID
+            assert rig.fake.received("turn/start")[0]["params"]["threadId"] == OTHER_ID
+            if collision == "session":
+                assert not claude.frames
             assert await rig.bridge.dispatch("interrupt", target, CODEX_ME) == {"turn_id": TURN_ID}
             await rig.bridge.dispatch("stop", target, CODEX_ME)
             assert set(rig.bridge.state.threads) == {THREAD_ID}
@@ -3014,5 +3021,99 @@ def test_feed_on_a_stopped_thread_fails_like_wait(short_tmp):
                 with pytest.raises(ipc.IpcError) as failure:
                     await rig.bridge.dispatch(verb, target, HUMAN)
                 assert failure.value.kind == "stopped"
+
+    run(body())
+
+
+@pytest.mark.parametrize("resume", [False, True])
+def test_delivery_cannot_revive_a_stopped_thread(short_tmp, resume):
+    async def body():
+        async with Rig(short_tmp) as rig:
+            await rig.start_thread()
+            release = asyncio.Event()
+
+            async def delayed(params):
+                await release.wait()
+                return start_turn_reply(TURN_ID)
+
+            rig.fake.replies["turn/start"] = delayed
+            target = {"target": THREAD_ID}
+            sending = asyncio.create_task(rig.bridge.dispatch("send", {**target, "text": "go"}, HUMAN))
+            await rig.fake.wait_request("turn/start")
+            await rig.bridge.dispatch("stop", target, HUMAN)
+            if resume:
+                await rig.bridge.dispatch("resume", target, HUMAN)
+            release.set()
+            with pytest.raises(ipc.IpcError) as failure:
+                await sending
+            assert failure.value.kind == "stopped"
+            assert THREAD_ID not in rig.bridge.state.turn_ends
+            if resume:
+                assert rig.bridge.state.threads[THREAD_ID].active_turn_id is None
+
+    run(body())
+
+
+@pytest.mark.parametrize("op", ["start", "start_claude", "name", "resume"])
+def test_thread_ids_are_reserved_as_names(short_tmp, op):
+    async def body():
+        async with Rig(short_tmp) as rig:
+            if op == "name":
+                await rig.start_thread()
+            if op == "resume":
+                result = copy.deepcopy(RESTART.result(6))
+                result["thread"]["name"] = OTHER_ID
+                rig.fake.replies["thread/resume"] = {"result": result}
+            with pytest.raises(ipc.IpcError, match="thread id"):
+                if op == "start":
+                    await rig.start_thread(name=OTHER_ID)
+                elif op == "start_claude":
+                    async def no_launch(spec, log):
+                        pytest.fail("tried to launch a session under a thread id")
+
+                    rig.bridge._launch_claude = no_launch
+                    await rig.bridge.dispatch(op, {"name": OTHER_ID, "cwd": str(short_tmp)}, HUMAN)
+                elif op == "name":
+                    await rig.bridge.dispatch("name", {"target": THREAD_ID, "new": OTHER_ID}, HUMAN)
+                else:
+                    await rig.bridge.dispatch("resume", {"target": THREAD_ID}, HUMAN)
+
+    run(body())
+
+
+def test_stop_cannot_switch_to_a_different_thread_after_authorization(short_tmp):
+    async def body():
+        async with Rig(short_tmp) as rig:
+            await rig.start_thread()
+            rig.fake.replies["thread/start"] = second_thread_reply()
+            await rig.start_thread(name="child", caller=CODEX_ME)
+            async with rig.bridge._reconcile_lock:
+                stopping = asyncio.create_task(rig.bridge.dispatch("stop", {"target": "child"}, CODEX_ME))
+                await asyncio.sleep(0)
+                await rig.bridge.dispatch("name", {"target": OTHER_ID, "new": "renamed"}, HUMAN)
+                await rig.bridge.dispatch("name", {"target": THREAD_ID, "new": "child"}, HUMAN)
+            assert (await stopping)["thread_id"] == OTHER_ID
+            assert set(rig.bridge.state.threads) == {THREAD_ID}
+
+    run(body())
+
+
+def test_concurrent_stops_do_not_fall_back_to_a_legacy_name(short_tmp):
+    async def body():
+        async with Rig(short_tmp) as rig:
+            await rig.start_thread()
+            rig.fake.replies["thread/start"] = second_thread_reply()
+            await rig.start_thread(name="child", caller=CODEX_ME)
+            rig.bridge.state.threads[THREAD_ID].name = OTHER_ID
+            async with rig.bridge._reconcile_lock:
+                stops = [asyncio.create_task(rig.bridge.dispatch("stop", {"target": OTHER_ID}, CODEX_ME))
+                         for _ in range(2)]
+                await asyncio.sleep(0)
+            first, second = await asyncio.gather(*stops, return_exceptions=True)
+            assert first["thread_id"] == OTHER_ID
+            assert isinstance(second, ipc.IpcError) and second.kind == "stopped"
+            assert THREAD_ID in rig.bridge.state.threads
+            with pytest.raises(ipc.IpcError, match="stopped"):
+                await rig.bridge.dispatch("feed", {"target": OTHER_ID}, HUMAN)
 
     run(body())

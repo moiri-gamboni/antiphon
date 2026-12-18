@@ -18,6 +18,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -1186,11 +1187,17 @@ class Bridge:
             self._set_status(thread, _status_of(result["thread"]))
         return d
 
+    def _require_hosted(self, thread: ThreadState) -> None:
+        if self.state.threads.get(thread.thread_id) is not thread:
+            raise IpcError("stopped", f"{thread.thread_id} was stopped during the request")
+
     async def _deliver_into(self, thread: ThreadState, text: str):
         """Steer or start a turn on a hosted thread, resuming it first if it was unloaded."""
         d = await self.ensure_loaded(thread)
+        self._require_hosted(thread)
         effort = None if thread.effort_sent else thread.effort
         delivery = await deliver(d, thread.thread_id, text, self._sandbox_policy(thread), effort, thread.instructions)
+        self._require_hosted(thread)
         if delivery.kind == "started":
             thread.effort_sent = True
         self._activate_turn(thread, delivery.turn_id)
@@ -1204,10 +1211,20 @@ class Bridge:
         names.update(r.name for r in self.live_records() if "name" in r.data)
         return names
 
+    def _new_name(self, wanted: str, former: str | None = None) -> str:
+        if re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", wanted, re.I):
+            raise IpcError("usage", f"{wanted!r} looks like a thread id, choose another name")
+        return registry.unique_name(wanted, self.taken_names() - {former})
+
+    def is_thread_id(self, target: str) -> bool:
+        return target in self.state.threads or target in self.state.stopped.values()
+
     def resolve(self, target: str) -> ThreadState:
         """A full id wins over a name, which wins over a unique id prefix."""
         if target in self.state.threads:
             return self.state.threads[target]
+        if target in self.state.stopped.values():
+            raise IpcError("stopped", f"{target!r} was stopped; bring it back with: antiphon resume {target}")
         by_name = [t for t in self.state.threads.values() if t.name == target]
         if len(by_name) == 1:
             return by_name[0]
@@ -1226,7 +1243,7 @@ class Bridge:
 
     def started_session(self, target: str) -> SessionState | None:
         """The Claude Code session antiphon started that a caller means, by name or id."""
-        if target in self.state.threads:
+        if self.is_thread_id(target):
             return None
         by_name = [s for s in self.state.sessions.values() if s.name == target]
         if len(by_name) == 1:
@@ -1273,7 +1290,7 @@ class Bridge:
         skills_warning = await self.share_claude_skills(d)
         cwd = args["cwd"]
         wanted = args.get("name") or f"codex-{os.path.basename(cwd.rstrip('/'))}"
-        name = registry.unique_name(wanted, self.taken_names())
+        name = self._new_name(wanted)
         worktree = None
         if args["worktree"]:
             worktree = await asyncio.to_thread(self._add_worktree, cwd, name)
@@ -1331,7 +1348,7 @@ class Bridge:
         cwd = args["cwd"]
         wanted = args.get("name") or f"claude-{os.path.basename(cwd.rstrip('/'))}"
         spec = launch_mod.Spec(
-            name=registry.unique_name(wanted, self.taken_names()), cwd=cwd,
+            name=self._new_name(wanted), cwd=cwd,
             model=args.get("model"), hook=launch_mod.forward_hook(), gate=args.get("gate"), prompt=args.get("prompt"),
             instructions=args.get("instructions"), effort=args.get("effort"), gate_prompts=args.get("gate_prompts", False),
         )
@@ -1461,8 +1478,7 @@ class Bridge:
                 await asyncio.wait_for(event.wait(), wait)
             except TimeoutError:
                 pass  # An unchanged snapshot is a successful poll.
-            if self.state.threads.get(thread_id) is not thread:
-                raise IpcError("stopped", f"{thread_id} was stopped while waiting for activity")
+            self._require_hosted(thread)
             lines, cursor, gap = self.activity.after(thread_id, after)
         return {
             "thread_id": thread_id, "status": thread.status, "active_turn_id": thread.active_turn_id,
@@ -1536,8 +1552,10 @@ class Bridge:
         session = self.started_session(args["target"])
         if session is not None:
             return await self._stop_session(session)
+        thread = self.resolve(args["target"])
         async with self._reconcile_lock:
-            return await self._stop_thread(self.resolve(args["target"]))
+            self._require_hosted(thread)
+            return await self._stop_thread(thread)
 
     @staticmethod
     def _can_auto_retire(thread: ThreadState) -> bool:
@@ -1602,7 +1620,7 @@ class Bridge:
         self._require_known_codex_caller(caller)
         target = args["target"]
         d = await self._require_daemon()
-        thread_id = target if target in self.state.threads else self._stopped_id(target) or target
+        thread_id = target if self.is_thread_id(target) else self._stopped_id(target) or target
         async with self._reconcile_lock:
             if thread_id in self.state.threads:
                 thread = self.state.threads[thread_id]
@@ -1617,7 +1635,7 @@ class Bridge:
                 raise IpcError("precondition", f"thread/resume {thread_id} failed: {e.error.get('message')}", e.error) from e
             info = result["thread"]
             former = next((n for n, tid in self.state.stopped.items() if tid == thread_id), None)
-            name = registry.unique_name(former or info.get("name") or f"codex-{os.path.basename(info['cwd'])}", self.taken_names())
+            name = self._new_name(former or info.get("name") or f"codex-{os.path.basename(info['cwd'])}")
             thread = ThreadState(
                 thread_id=thread_id, name=name, cwd=info["cwd"], origin="spawned", spawner=caller.owner_id,
                 read_only=(result.get("sandbox") or {}).get("type") == "readOnly", status=_status_of(info),
@@ -1636,7 +1654,7 @@ class Bridge:
     async def op_name(self, args: dict, caller: Caller) -> dict:
         thread = self.resolve(args["target"])
         d = await self._require_daemon()
-        name = registry.unique_name(args["new"], self.taken_names() - {thread.name})
+        name = self._new_name(args["new"], thread.name)
         try:
             await d.set_name(thread.thread_id, name)
         except DaemonError as e:
