@@ -3413,8 +3413,9 @@ def test_missing_turn_in_recovery_is_lost(short_tmp, history):
             await rig.bridge._subscribe(rig.bridge.daemon, rig.bridge.state.threads[THREAD_ID], cold=False)
             feed = await rig.bridge.dispatch("feed", {"target": THREAD_ID}, HUMAN)
             assert feed["active_turn_id"] is None and feed["status"] == "idle"
-            assert not feed["ended"] or feed["ended"]["origin"] != TURN_ID
-            assert (await rig.bridge.dispatch("wait", {"target": THREAD_ID}, HUMAN))["final"] != "old"
+            assert feed["ended"] is None
+            waited = await rig.bridge.dispatch("wait", {"target": THREAD_ID}, HUMAN)
+            assert waited["status"] == "failed" and TURN_ID in waited["final"]
 
     run(body())
 
