@@ -177,7 +177,7 @@ Use this loop when your program is the only sender. The bridge keeps only the la
 
 ## Command reference
 
-Options go before the `--` separator. Everything after it is the prompt or message text (`antiphon send helper --wait -- "go"`). Full thread ids take precedence over names, even after a stop. A new name cannot have the form of a thread id. A name takes precedence over a unique thread id prefix. Default names are `codex-<directory name>` for a thread and `claude-<directory name>` for a session, with `-2`, `-3` appended when the name is taken. `antiphon <verb> --help` lists each verb's options and defaults, and `antiphon --help` the exit codes.
+Options go before the `--` separator. Everything after it is the prompt or message text (`antiphon send helper --wait -- "go"`). Full thread ids take precedence over names, even after a stop. The `start`, `name` and `resume` commands reject names that have the form of a thread id. A name takes precedence over a unique thread id prefix. Default names are `codex-<directory name>` for a thread and `claude-<directory name>` for a session, with `-2`, `-3` appended when the name is taken. `antiphon <verb> --help` lists each verb's options and defaults, and `antiphon --help` the exit codes.
 
 | Verb | What it does |
 |---|---|

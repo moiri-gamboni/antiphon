@@ -33,7 +33,9 @@ def full_thread() -> ThreadState:
 def test_save_then_load_round_trips_every_field(tmp_path):
     path = tmp_path / "state.json"
     state = State()
-    state.threads["01a0c390-e298-7b53-87d2-3333c99c6ac4"] = full_thread()
+    thread = full_thread()
+    state.threads[thread.thread_id] = thread
+    state.turn_ends[thread.thread_id] = {"origin": thread.active_turn_id, "ended_turn": "last", "ended_origin": "first"}
     state.stopped["old-name"] = "01a0c395-d415-70c0-bdce-5dcdf4319394"
     state.stopped_instructions["01a0c395-d415-70c0-bdce-5dcdf4319394"] = "Answer in French."
     state.degraded = ["~/.claude/sessions/1002.json: required field pidDomain is missing"]
@@ -82,8 +84,3 @@ def test_state_file_without_turn_ends_loads(tmp_path):
     path.write_text(json.dumps({"v": 1, "threads": {}, "stopped": {}, "degraded": []}))
     state = State.load(path)
     assert state.turn_ends == {}
-    thread = full_thread()
-    state.threads[thread.thread_id] = thread
-    state.turn_ends[thread.thread_id] = {"origin": thread.active_turn_id, "ended_turn": "last", "ended_origin": "first"}
-    state.save(path)
-    assert State.load(path) == state

@@ -1,9 +1,4 @@
-"""The `antiphon` command: a thin client of the bridge over the control socket.
-
-Every verb is one function in `VERBS`, called with the parsed arguments and a
-`Client`. The client starts the bridge when nothing answers on its socket and
-prints the degraded banner whenever the bridge reports one.
-"""
+"""The `antiphon` command: a thin client of the bridge over the control socket."""
 
 from __future__ import annotations
 
