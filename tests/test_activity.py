@@ -36,6 +36,25 @@ def test_line_per_item(capture, kind, index, started, completed):
     assert line("item/completed", item(capture, "item/completed", kind, index)) == completed
 
 
+# The command action schema allows null or omitted list paths and search fields.
+@pytest.mark.parametrize("index,fields,cwd,expected", [
+    (1, {"path": None}, "/work/repo/", "list repo"),
+    (1, {"path": None}, None, "list"),
+    (1, {}, "/", "list /"),
+    (2, {"query": "blue", "path": None}, "/work/repo", "search blue"),
+    (2, {"query": None, "path": "src"}, "/work/repo", "search in src"),
+    (2, {"query": None, "path": None}, "/work/repo", "search"),
+    (2, {}, "/work/repo", "search"),
+])
+def test_command_omits_unknown_action_details(index, fields, cwd, expected):
+    command = item(SHAPES, "item/started", "commandExecution", index)
+    action = dict(command["commandActions"][0])
+    action.pop("path")
+    action.pop("query", None)
+    action.update(fields)
+    assert line("item/started", dict(command, cwd=cwd, commandActions=[action])) == expected
+
+
 def test_reasoning_content_is_never_shown():
     reasoning = dict(item(SUMMARY, "item/completed", "reasoning"), summary=[], content=["private"])
     assert line("item/started", reasoning) == "thinking"

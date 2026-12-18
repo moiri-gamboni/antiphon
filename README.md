@@ -246,6 +246,8 @@ Each line has at most 300 characters, or 2,000 for commentary. Control character
 | User message or sub-agent activity | — | — |
 | Other | Item type | — |
 
+When a list action has no path, the line uses the name of the command’s working directory or just `list` if that too is unknown. A search omits the query or the `in PATH` part when the corresponding field is missing.
+
 The executable is the base name of a simple first command word. Assignments and ambiguous words give only `$`. Shell operators and redirections are omitted. For `bash`, `sh` or `zsh` with `-lc` or `-c` and one quoted command, it comes from the command inside the quotes. For example, `/bin/bash -lc 'touch ~/x'` gives `$ touch`.
 
 The bridge omits the rest of the command, command output, tool arguments and results, diffs, search results, reasoning content and tokens from activity lines. Commentary and summaries can still mention sensitive information.

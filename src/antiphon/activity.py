@@ -24,14 +24,23 @@ def _executable(command: str) -> str:
     return os.path.basename(first[1])
 
 
-def _command(action: dict) -> str:
+def _command(action: dict, cwd: str | None) -> str:
+    # The schema makes list paths and both search fields optional and nullable.
     match action["type"]:
         case "read":
             return f"read {action['name']}"
         case "listFiles":
-            return f"list {action['path']}"
+            path = action.get("path")
+            if not path and cwd:
+                path = os.path.basename(os.path.normpath(cwd)) or cwd
+            return f"list {path}" if path else "list"
         case "search":
-            return f"search {action['query']} in {action['path']}"
+            label = "search"
+            if query := action.get("query"):
+                label += f" {query}"
+            if path := action.get("path"):
+                label += f" in {path}"
+            return label
         case _:
             return ("$ " + _executable(action["command"])).rstrip()
 
@@ -40,7 +49,7 @@ def _started(item: dict) -> str | None:
     match item["type"]:
         case "commandExecution":
             actions = item["commandActions"]
-            return _command(actions[0]) if actions else None
+            return _command(actions[0], item.get("cwd")) if actions else None
         case "reasoning":
             return "thinking"
         case "fileChange":
