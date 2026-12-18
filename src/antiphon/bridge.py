@@ -910,12 +910,13 @@ class Bridge:
                 log.warning("thread/resume %s failed: %r", thread.thread_id, e)
             return
         self.subscribed[thread.thread_id] = d.epoch
-        if thread.active_turn_id != active:
+        if thread.active_turn_id == active:
+            self._set_status(thread, _status_of(result["thread"]))
+        elif active not in self._displaced.get(thread.thread_id, {}):
             return
-        self._set_status(thread, _status_of(result["thread"]))
         if was_busy:
             try:
-                await self._recover_turn(d, thread)
+                await self._recover_turn(d, thread, active)
             except (DaemonError, TransportClosed, TimeoutError) as e:
                 if thread.active_turn_id != active:
                     return  # A live notification or newer delivery superseded this read.
@@ -926,15 +927,19 @@ class Bridge:
                     raise
                 log.warning("what became of the turn on %s could not be read: %r", thread.name, e)
 
-    async def _recover_turn(self, d: Daemon, thread: ThreadState) -> None:
+    async def _recover_turn(self, d: Daemon, thread: ThreadState, active: str | None) -> None:
         """What became of the turn that was running when the bridge last saw this thread:
         it may have ended while the bridge or the daemon was away, unseen."""
-        active = thread.active_turn_id
         turns = (await d.request("thread/turns/list", {"threadId": thread.thread_id, "limit": RECOVERED_TURNS, "sortDirection": "desc"}))["data"]
         turn = next((t for t in turns if t["id"] == active), None)
         if thread.active_turn_id != active:
             # A fresh delivery may have overtaken recovery of the previous turn.
-            if turn and turn["status"] != "inProgress" and active in self._displaced.get(thread.thread_id, {}):
+            displaced = self._displaced.get(thread.thread_id, {})
+            if active not in displaced:
+                return
+            if turn is None:
+                self._wake_waiters(thread.thread_id, "failed", f"failed: turn {active} is missing from history", displaced.pop(active))
+            elif turn["status"] != "inProgress":
                 self._record_turn_end(thread, turn)
             return
         if active is None:
