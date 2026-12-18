@@ -2780,16 +2780,6 @@ async def carried_turn(rig):
     return thread, sent["turn_id"]
 
 
-def test_carry_on_keeps_the_origin(short_tmp):
-    async def body():
-        async with Rig(short_tmp) as rig:
-            thread, original = await carried_turn(rig)
-            await rig.bridge.on_turn_completed(completion("continued"))
-            assert rig.bridge.turn_end(thread)["origin"] == original
-
-    run(body())
-
-
 def test_steer_after_carry_on_keeps_the_origin(short_tmp):
     async def body():
         async with Rig(short_tmp) as rig:
@@ -3154,6 +3144,7 @@ def test_overlapping_turns_keep_answers_and_waiters_separate(short_tmp, order):
             target = {"target": THREAD_ID}
             if order == "before_reply":
                 await rig.bridge.on_turn_completed(first)
+                assert rig.bridge.turn_end(thread)["origin"] == original
             rig.fake.replies["turn/start"] = start_turn_reply("next")
             sent = await rig.bridge.dispatch("send", {**target, "text": "next"}, HUMAN)
             assert sent["origin"] == "next"
