@@ -1215,6 +1215,50 @@ def test_a_report_to_a_codex_thread_waits_out_a_restarting_daemon(short_tmp):
     assert run(body()) == (["the answer", "the answer"], [])
 
 
+@pytest.mark.parametrize("resume", [False, True])
+def test_stopping_a_spawner_during_a_report_still_notifies_the_childs_subscriber(short_tmp, resume):
+    async def body():
+        async with Rig(short_tmp) as rig:
+            await rig.start_thread(name="parent")
+            claude = FakeClaude(rig.sessions_dir, short_tmp / "socks")
+            try:
+                rig.fake.replies["thread/start"] = second_thread_reply()
+                await rig.start_thread(name="child", caller=CODEX_ME)
+                child = rig.bridge.state.threads[OTHER_ID]
+                subscribed = asyncio.Event()
+
+                async def ready(thread_id, event):
+                    subscribed.set()
+
+                rig.bridge.child_events["subscribed"] = ready
+                notify = next(f for f in captured_frames("peer-frames.jsonl", "frame") if f.get("action") == "notify_when_idle")
+                claude.replay(notify, child_sock(rig, OTHER_ID))
+                await asyncio.wait_for(subscribed.wait(), 5)
+                release = asyncio.Event()
+
+                async def delayed(params):
+                    await release.wait()
+                    return start_turn_reply(TURN_ID)
+
+                rig.fake.replies["turn/start"] = delayed
+                reporting = asyncio.create_task(rig.bridge._announce_turn_end(child, "answer"))
+                await asyncio.wait_for(rig.fake.wait_request("turn/start"), 5)
+                parent = {"target": THREAD_ID}
+                await rig.bridge.dispatch("stop", parent, HUMAN)
+                if resume:
+                    await rig.bridge.dispatch("resume", parent, HUMAN)
+                release.set()
+                await reporting
+                if resume:
+                    assert not rig.bridge.state.threads[THREAD_ID].queued
+                [notice] = await asyncio.to_thread(claude.wait_for_frames, 1)
+                assert notice["action"] == "peer_idle_notice" and notice["detail"] == "answer"
+            finally:
+                claude.close()
+
+    run(body())
+
+
 def test_a_codex_caller_queues_labelled_text_on_a_thread_it_did_not_spawn(short_tmp):
     async def body():
         async with Rig(short_tmp) as rig:

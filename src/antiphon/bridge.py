@@ -1269,16 +1269,20 @@ class Bridge:
         if spawner == "human":
             log.info("%s reports to a human; nothing to deliver to: %.80s", thread.name, text)
             return False
-        if spawner in self.state.threads:
+        parent = self.state.threads.get(spawner)
+        if parent is not None:
             try:
-                await self._deliver_into(self.state.threads[spawner], text)
+                await self._deliver_into(parent, text)
             except DaemonError as e:
                 log.warning("could not deliver %s's report into its spawner thread: %r", thread.name, e)
                 return False
             except (IpcError, TransportClosed, TimeoutError) as e:
+                if self.state.threads.get(spawner) is not parent:
+                    log.warning("spawner thread of %s was stopped; dropping its report", thread.name)
+                    return False
                 # Turns end while a restarting daemon waits for them and takes no new ones.
                 log.warning("%s's report waits until its spawner thread can take it: %r", thread.name, e)
-                self.state.threads[spawner].queued.append(text)
+                parent.queued.append(text)
                 self.save()
             return True
         record = registry.resolve_session(spawner, self.sessions_dir)
