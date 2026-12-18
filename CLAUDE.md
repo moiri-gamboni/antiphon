@@ -22,6 +22,7 @@ An installed `antiphon` is a copy: after a change, `uv tool install --reinstall 
 
 ## Conventions
 
+- `activity.py` projects daemon items into display lines. The bridge keeps this log in memory only. `turn_ends` is a top-level key in `state.json` so the previous bridge can still load each `ThreadState`. The outcome and final answer stay on the thread.
 - Every external shape (a daemon reply, a registry record, a socket frame) is written from a capture in `tests/fixtures/`, never from memory; a shape no capture holds is marked as schema-derived where it is parsed and tested. Every boundary writes its raw request and response to `~/.antiphon/log/raw.jsonl` (the peer children to `peer-<id>.log`).
 - Protocol expectations live in code, in two places: `claude/registry.py` (`REQUIRED_FIELDS`, `PEER_PROTOCOL`, `pins_ok`) pins the Claude Code registry record, and `bridge.py` (`PINNED_METHODS`, `_check_pins`, `_watch_pinned_methods`) turns a pin failure on either side into the degraded state the CLI reports.
 - Prose in code, commits and docs uses the domain's words: no task numbers, review labels, personal names, employer or machine names. The publication gate runs before every commit over `src tests skills README.md CLAUDE.md install.sh contrib hooks` and must print nothing: a case-insensitive `grep -rIiE` for the personal, employer and machine names and the machine id of the box the captures were made on (kept out of this file for the same reason they are kept out of the tree), and the case-sensitive grep for planning vocabulary:
