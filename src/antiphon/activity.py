@@ -90,7 +90,7 @@ def line(method: str, item: dict) -> str | None:
 
 class Log:
     def __init__(self):
-        self._tokens: dict[str, str] = {}
+        self._cursor_tokens: dict[str, str] = {}
         self._lines: dict[str, deque[str]] = {}
         self._sequence: dict[str, int] = {}
 
@@ -99,23 +99,25 @@ class Log:
         self._sequence[thread_id] = self._sequence.get(thread_id, 0) + 1
 
     def after(self, thread_id: str, cursor: str | None) -> tuple[list[str], str, bool]:
-        if thread_id not in self._tokens:
-            self._tokens[thread_id] = secrets.token_hex(8)
-        current = self._tokens[thread_id]
+        if thread_id not in self._cursor_tokens:
+            self._cursor_tokens[thread_id] = secrets.token_hex(8)
         lines = list(self._lines.get(thread_id, ()))
         end = self._sequence.get(thread_id, 0)
+        current_token = self._cursor_tokens[thread_id]
+        next_cursor = f"{current_token}-{end}"
+        if cursor is None:
+            return lines, next_cursor, False
+
+        token, _, sequence = cursor.partition("-")
+        if token != current_token or not sequence.isdecimal() or len(sequence) > len(str(end)):
+            return lines, next_cursor, True
+        offset = int(sequence)
         start = end - len(lines)
-        gap = False
-        if cursor is not None:
-            token, _, sequence = cursor.partition("-")
-            offset = int(sequence) if sequence.isdecimal() and len(sequence) <= len(str(end)) else -1
-            if token == current and start <= offset <= end:
-                lines = lines[offset - start:]
-            else:
-                gap = True
-        return lines, f"{current}-{end}", gap
+        if not start <= offset <= end:
+            return lines, next_cursor, True
+        return lines[offset - start:], next_cursor, False
 
     def drop(self, thread_id: str) -> None:
-        self._tokens.pop(thread_id, None)
+        self._cursor_tokens.pop(thread_id, None)
         self._lines.pop(thread_id, None)
         self._sequence.pop(thread_id, None)

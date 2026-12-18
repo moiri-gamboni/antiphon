@@ -2822,7 +2822,7 @@ def test_turn_end_is_recorded_once_when_live_arrives_during_recovery(short_tmp):
 
             async def list_turns(params):
                 await rig.bridge.on_turn_completed(completion(TURN_ID))
-                return turns_list({**COMPLETED_TURN, "id": TURN_ID})
+                return turns_list(COMPLETED_TURN)
 
             rig.bridge._announce_turn_end = announce
             rig.fake.replies["thread/turns/list"] = list_turns
@@ -2926,6 +2926,8 @@ def test_start_failure_after_creation_names_the_thread(short_tmp):
 
 
 APPROVED = load_fixture("auto-review-approved.jsonl")
+REASONING_STARTED = APPROVED.notifications("item/started")[1]
+IDLE_STATUS = next(n for n in APPROVED.notifications("thread/status/changed") if n["status"]["type"] == "idle")
 
 
 def test_feed_reports_state_and_lines(short_tmp):
@@ -2996,7 +2998,7 @@ def test_feed_after_cursor_returns_only_new_lines(short_tmp):
             await rig.start_thread(prompt="go")
             first = await rig.bridge.dispatch("feed", {"target": THREAD_ID}, HUMAN)
             assert first["active_turn_id"] == TURN_ID and first["ended"] is None
-            await rig.bridge.on_item_started(for_thread(APPROVED.notifications("item/started")[1]))
+            await rig.bridge.on_item_started(for_thread(REASONING_STARTED))
             second = await rig.bridge.dispatch("feed", {"target": THREAD_ID, "after": first["cursor"]}, HUMAN)
             assert second["lines"] == ["thinking"]
             again = await rig.bridge.dispatch("feed", {"target": THREAD_ID, "after": second["cursor"]}, HUMAN)
@@ -3013,7 +3015,7 @@ def test_feed_wait_returns_early(short_tmp, event):
             waiting = asyncio.create_task(rig.bridge.dispatch("feed", {"target": THREAD_ID, "wait": 5}, HUMAN))
             await asyncio.sleep(0)
             if event == "line":
-                await rig.bridge.on_item_started(for_thread(APPROVED.notifications("item/started")[1]))
+                await rig.bridge.on_item_started(for_thread(REASONING_STARTED))
                 assert (await asyncio.wait_for(waiting, 1))["lines"] == ["thinking"]
             elif event == "status":
                 await rig.bridge.on_thread_status_changed({"threadId": THREAD_ID, "status": {"type": "active"}})
@@ -3036,8 +3038,7 @@ def test_feed_returns_completion_between_idle_reply_and_next_poll(short_tmp):
             poll = {**target, "after": busy["cursor"], "wait": 20}
             waiting = asyncio.create_task(rig.bridge.dispatch("feed", poll, HUMAN))
             await asyncio.sleep(0)
-            idle = next(n for n in APPROVED.notifications("thread/status/changed") if n["status"]["type"] == "idle")
-            await rig.bridge.on_thread_status_changed(for_thread(idle))
+            await rig.bridge.on_thread_status_changed(for_thread(IDLE_STATUS))
             reply = await asyncio.wait_for(waiting, 1)
             assert reply["status"] == "idle" and reply["active_turn_id"] == TURN_ID
             assert reply["ended"]["origin"] == "previous"
@@ -3072,8 +3073,7 @@ def test_feed_reports_state_changes_without_lines(short_tmp, change, between):
                 started["turn"]["id"] = "next"
                 await rig.bridge.on_turn_started(started)
             else:
-                idle = next(n for n in APPROVED.notifications("thread/status/changed") if n["status"]["type"] == "idle")
-                await rig.bridge.on_thread_status_changed(for_thread(idle))
+                await rig.bridge.on_thread_status_changed(for_thread(IDLE_STATUS))
             reply = await asyncio.wait_for(waiting, 1)
             assert reply["pending"] == (1 if change == "pending" else 0)
             assert reply["active_turn_id"] == ("next" if change == "active" else TURN_ID)
@@ -3374,8 +3374,7 @@ def test_idle_with_active_turn_holds_wait_and_queue(short_tmp, queued):
             await rig.bridge.dispatch("send", {**target, "text": "new"}, HUMAN)
             if queued:
                 await rig.bridge.dispatch("send", {**target, "text": "after", "queue": True}, HUMAN)
-            idle = next(n for n in APPROVED.notifications("thread/status/changed") if n["status"]["type"] == "idle")
-            await rig.bridge.on_thread_status_changed(for_thread(idle))
+            await rig.bridge.on_thread_status_changed(for_thread(IDLE_STATUS))
             thread = rig.bridge.state.threads[THREAD_ID]
             assert thread.status == "idle"
             waiting = asyncio.create_task(rig.bridge.dispatch("wait", target, HUMAN))
@@ -3469,7 +3468,7 @@ def test_two_feed_callers_wake_together(short_tmp, event):
             polls = [asyncio.create_task(rig.bridge.dispatch("feed", args, HUMAN)) for _ in range(2)]
             await asyncio.sleep(0)
             if event == "line":
-                await rig.bridge.on_item_started(for_thread(APPROVED.notifications("item/started")[1]))
+                await rig.bridge.on_item_started(for_thread(REASONING_STARTED))
             else:
                 await rig.bridge.dispatch("stop", {"target": THREAD_ID}, HUMAN)
             replies = await asyncio.wait_for(asyncio.gather(*polls, return_exceptions=True), 1)

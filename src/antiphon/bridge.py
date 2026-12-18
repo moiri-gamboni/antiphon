@@ -109,6 +109,11 @@ def _after_creation(thread: ThreadState, failure: str):
         raise IpcError("internal", f"{context}: {e!r}") from e
 
 
+def _is_busy(thread: ThreadState) -> bool:
+    # The daemon can report idle before the turn's completion arrives.
+    return bool(thread.active_turn_id) or thread.status in ("busy", "approval")
+
+
 @dataclass
 class DisplacedTurn:
     origin: str
@@ -541,8 +546,7 @@ class Bridge:
                     log.exception("the daemon session ended unexpectedly; reconnecting")
                 finally:
                     self.daemon = None
-                    self._cut_off.update(t.thread_id for t in self.state.threads.values()
-                                         if t.active_turn_id or t.status in ("busy", "approval"))
+                    self._cut_off.update(t.thread_id for t in self.state.threads.values() if _is_busy(t))
                     await d.close()
                 continue
             await asyncio.sleep(delay)
@@ -653,11 +657,10 @@ class Bridge:
                 self._carried_on.discard(thread.thread_id)
                 self._cut_off.discard(thread.thread_id)
             record["origin"] = origin or turn_id
+            thread.active_turn_id = turn_id
+            self._wake_feed(thread.thread_id)
         elif not record["origin"]:
             record["origin"] = turn_id
-        thread.active_turn_id = turn_id
-        if previous != turn_id:
-            self._wake_feed(thread.thread_id)
         self._set_status(thread, "busy")
 
     async def on_turn_started(self, params) -> None:
@@ -690,23 +693,23 @@ class Bridge:
         if record["ended_turn"] == turn_id:
             return
         active = thread.active_turn_id
-        pending = self._displaced.get(thread.thread_id, {})
-        displaced = pending.get(turn_id)
+        displaced_turns = self._displaced.get(thread.thread_id, {})
+        displaced = displaced_turns.get(turn_id)
         if active and active != turn_id and not displaced:
             return
         status, final = _outcome(turn)
         origin = displaced.origin if displaced else record["origin"] or turn_id
         # Displacement order is turn order. Earlier waiters still need their
         # answers, but those answers must never replace a later published end.
-        for earlier in pending.values():
+        for earlier in displaced_turns.values():
             if earlier is displaced:
                 break
             earlier.superseded = True
         if displaced:
-            del pending[turn_id]
-        if displaced and displaced.superseded:
-            self._wake_waiters(thread.thread_id, status, final, origin)
-            return
+            del displaced_turns[turn_id]
+            if displaced.superseded:
+                self._wake_waiters(thread.thread_id, status, final, origin)
+                return
         record.update(ended_turn=turn_id, ended_origin=origin)
         thread.outcome = status
         thread.final = final
@@ -1546,7 +1549,7 @@ class Bridge:
         thread = self.resolve(args["target"])
         text = args["text"]
         try:
-            if args.get("queue") and (thread.active_turn_id or thread.status in ("busy", "approval") or thread.queued or thread.thread_id in self._holding_queue):
+            if args.get("queue") and (_is_busy(thread) or thread.queued or thread.thread_id in self._holding_queue):
                 thread.queued.append(text)
                 self.save()
                 return {"kind": "queued", "thread_id": thread.thread_id, "name": thread.name}
@@ -1587,7 +1590,7 @@ class Bridge:
     async def op_wait(self, args: dict, caller: Caller) -> dict:
         thread = self.resolve(args["target"])
         timeout = args.get("timeout") or WAIT_DEFAULT_TIMEOUT
-        if thread.active_turn_id or thread.status in ("busy", "approval"):
+        if _is_busy(thread):
             waiter = asyncio.get_running_loop().create_future()
             origin = self._turn_record(thread)["origin"] or thread.active_turn_id
             self._turn_waiters.setdefault(thread.thread_id, []).append((origin, waiter))
@@ -1607,10 +1610,10 @@ class Bridge:
         # A turn can finish between polls without adding a line. Each caller's
         # cursor identifies both the state it saw and its place in the log.
         stamp = hashlib.blake2s(json.dumps(state).encode(), digest_size=16).hexdigest()
-        # Usage rides on the next reply without shortening a poll.
-        state["tokens"] = self._tokens.get(thread.thread_id)
         lines, cursor, gap = self.activity.after(thread.thread_id, position)
-        return {**state, "lines": lines, "cursor": f"{cursor}.{stamp}", "gap": gap}
+        # Usage stays out of the cursor so it cannot shorten a poll.
+        return {**state, "tokens": self._tokens.get(thread.thread_id),
+                "lines": lines, "cursor": f"{cursor}.{stamp}", "gap": gap}
 
     async def op_feed(self, args: dict, caller: Caller) -> dict:
         thread = self.resolve(args["target"])
