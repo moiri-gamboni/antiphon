@@ -1365,6 +1365,7 @@ class Bridge:
             raise IpcError("precondition", "run this from a Codex thread antiphon hosts, or set CODEX_THREAD_ID")
 
     async def op_start(self, args: dict, caller: Caller) -> dict:
+        deadline = asyncio.get_running_loop().time() + ipc.PROMPT_START_TIMEOUT
         self._require_known_codex_caller(caller)
         d = await self._require_daemon()
         skills_warning = await self.share_claude_skills(d)
@@ -1406,7 +1407,8 @@ class Bridge:
             # The thread already exists. Give the caller its address even if the brief failed.
             context = f"started {name} ({thread_id}), but could not confirm delivery of the prompt"
             try:
-                delivery = await self._deliver_into(thread, args["prompt"])
+                async with asyncio.timeout_at(deadline):
+                    delivery = await self._deliver_into(thread, args["prompt"])
             except DaemonError as e:
                 raise IpcError("delivery_rejected", f"{context}: {e}", e.error) from e
             except IpcError as e:

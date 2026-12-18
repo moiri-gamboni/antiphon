@@ -200,7 +200,7 @@ def verb_start(args, client: Client) -> int:
         "effort": args.effort, "report": not args.no_report, "worktree": args.worktree,
         "review_by_parent": args.review_by_parent, "instructions": instructions,
         "prompt": " ".join(args.prompt) if args.prompt else None,
-    })
+    }, timeout=ipc.PROMPT_START_TIMEOUT + 5 if args.prompt else 30)
     if args.prompt and "turn_id" not in result:
         print(f"antiphon: started {result['name']} ({result['thread_id']}), but the bridge did not confirm the prompt. "
               "Update and restart the bridge before sending more work.", file=sys.stderr)
@@ -212,13 +212,15 @@ def verb_start(args, client: Client) -> int:
         print(json.dumps(result))
         return 0
     print(f"started {result['name']} ({result['thread_id']}) in {result['cwd']}")
+    if args.prompt:
+        _print_turn(result)
     if args.visible:
         attached = _attach(client, result["thread_id"], result["name"], result["cwd"])
         if attached != 0:
             return attached
-    if not args.prompt:
-        return 0
-    return _print_turn(client, result, args.wait, args.timeout)
+    if args.prompt and args.wait:
+        return _wait(client, result["thread_id"], args.timeout)
+    return 0
 
 
 def _start_claude(args, client: Client, instructions: str | None) -> int:
@@ -259,6 +261,11 @@ def verb_send(args, client: Client) -> int:
         return 2
     result = client.call("send", {"target": args.target, "text": " ".join(args.text), "queue": args.queue})
     if args.json:
+        if result["kind"] in ("started", "steered") and not result.get("origin"):
+            print(f"antiphon: the message may already have been delivered to {result['thread_id']} "
+                  f"(turn {result['turn_id']}). The bridge omitted the origin. Update and restart the bridge.",
+                  file=sys.stderr)
+            return 2
         print(json.dumps(result))
         return 0
     if result["kind"] == "queued":
@@ -268,17 +275,17 @@ def verb_send(args, client: Client) -> int:
         # A labelled peer message: there is no turn of ours to wait for.
         print("sent")
         return 0
-    return _print_turn(client, result, args.wait, args.timeout)
+    _print_turn(result)
+    if args.wait:
+        return _wait(client, result["thread_id"], args.timeout)
+    return 0
 
 
-def _print_turn(client: Client, result: dict, wait: bool, timeout: float | None) -> int:
+def _print_turn(result: dict) -> None:
     if result.get("kind") == "steered":
         print(f"steered {result['name']} (turn {result['turn_id']})")
     else:
         print(f"started turn {result['turn_id']} on {result['name']}")
-    if not wait:
-        return 0
-    return _wait(client, result["thread_id"], timeout)
 
 
 def verb_feed(args, client: Client) -> int:
