@@ -2944,7 +2944,9 @@ def test_feed_reports_state_and_lines(short_tmp):
             await rig.start_thread()
             for message in APPROVED.messages:
                 if message.get("method") in ("turn/started", "turn/completed", "item/started", "item/completed"):
-                    await rig.bridge._on_notification(message["method"], for_thread(message["params"]))
+                    for target in (THREAD_ID, "other"):
+                        await rig.bridge._on_notification(message["method"], for_thread(message["params"], target))
+            assert rig.bridge.activity.after("other", None)[0] == []
             feed = await rig.bridge.dispatch("feed", {"target": "helper"}, HUMAN)
             assert feed.pop("cursor")
             assert feed == {

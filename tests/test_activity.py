@@ -2,7 +2,7 @@ import pytest
 
 from antiphon.activity import Log, line
 from fake_daemon import load_fixture
-from test_bridge import HUMAN, THREAD_ID, Rig, for_thread, run
+from test_bridge import HUMAN, THREAD_ID, Rig, run
 
 APPROVED = load_fixture("auto-review-approved.jsonl")
 SHAPES = load_fixture("item-shapes.jsonl")
@@ -95,31 +95,6 @@ def test_cursor_of_another_process_sets_gap():
     assert gap and lines == ["new"]
 
 
-def test_bridge_records_items_of_hosted_threads_only(short_tmp):
-    async def body():
-        async with Rig(short_tmp) as rig:
-            await rig.start_thread()
-            for message in APPROVED.messages:
-                if message.get("method") in ("item/started", "item/completed"):
-                    for target in (THREAD_ID, "other"):
-                        await rig.bridge._on_notification(message["method"], for_thread(message["params"], target))
-            assert rig.bridge.activity.after(THREAD_ID, None)[0] == ["thinking", COMMENT, "thinking", "$ touch", "✓ exit 0"]
-            assert rig.bridge.activity.after("other", None)[0] == []
-
-    run(body())
-
-
-def test_stop_drops_the_log(short_tmp):
-    async def body():
-        async with Rig(short_tmp) as rig:
-            await rig.start_thread()
-            rig.bridge.activity.add(THREAD_ID, "before")
-            await rig.bridge.dispatch("stop", {"target": THREAD_ID}, HUMAN)
-            assert rig.bridge.activity.after(THREAD_ID, None)[0] == []
-
-    run(body())
-
-
 @pytest.mark.parametrize("wrapped", [False, True])
 @pytest.mark.parametrize("command,expected", [
     ("TOKEN=sentinel curl example", "$"),
@@ -155,6 +130,7 @@ def test_old_cursor_is_a_gap_after_stop_and_resume(short_tmp):
             log.add(THREAD_ID, "old")
             _, cursor, _ = log.after(THREAD_ID, None)
             await rig.bridge.dispatch("stop", {"target": THREAD_ID}, HUMAN)
+            assert log.after(THREAD_ID, None)[0] == []
             await rig.bridge.dispatch("resume", {"target": THREAD_ID}, HUMAN)
             log.add(THREAD_ID, "new")
             lines, _, gap = log.after(THREAD_ID, cursor)
