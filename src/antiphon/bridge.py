@@ -309,6 +309,7 @@ class Bridge:
         self._holding_queue: set[str] = set()  # threads whose queue must not move: a message is going out, or a stop is under way
         self._carried_on: set[str] = set()  # threads already told to carry on, until a turn of theirs ends
         self._context: dict[str, str] = {}  # thread id -> how full its context was after its last model call
+        self._tokens: dict[str, dict[str, int]] = {}
         self.activity = activity.Log()
         self._feed_events: dict[str, asyncio.Event] = {}
         self._turn_waiters: dict[str, list[tuple[str | None, asyncio.Future]]] = {}
@@ -812,9 +813,12 @@ class Bridge:
         self.save()
 
     async def on_token_usage(self, params) -> None:
+        thread_id = params["threadId"]
         usage = params["tokenUsage"]
         window = usage.get("modelContextWindow")
-        self._context[params["threadId"]] = f"{usage['last']['totalTokens']} tokens" + (f" of {window}" if window else "")
+        self._context[thread_id] = f"{usage['last']['totalTokens']} tokens" + (f" of {window}" if window else "")
+        if thread_id in self.state.threads:
+            self._tokens[thread_id] = {"input": usage["last"]["inputTokens"], "output": usage["total"]["outputTokens"]}
 
     def _set_status(self, thread: ThreadState, status: str) -> None:
         if thread.status == status:
@@ -1118,6 +1122,7 @@ class Bridge:
         await self._child_exited(thread)
         self.subscribed.pop(thread.thread_id, None)
         self._context.pop(thread.thread_id, None)
+        self._tokens.pop(thread.thread_id, None)
         self._wake_waiters(thread.thread_id, "stopped", None)
 
     # --- peer children ------------------------------------------------------------------
@@ -1602,6 +1607,8 @@ class Bridge:
         # A turn can finish between polls without adding a line. Each caller's
         # cursor identifies both the state it saw and its place in the log.
         stamp = hashlib.blake2s(json.dumps(state).encode(), digest_size=16).hexdigest()
+        # Usage rides on the next reply without shortening a poll.
+        state["tokens"] = self._tokens.get(thread.thread_id)
         lines, cursor, gap = self.activity.after(thread.thread_id, position)
         return {**state, "lines": lines, "cursor": f"{cursor}.{stamp}", "gap": gap}
 

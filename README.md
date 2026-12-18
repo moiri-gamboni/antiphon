@@ -221,11 +221,13 @@ On success, `--json` prints one object on stdout. Warnings go to stderr. Combini
 
 ```json
 {"thread_id":"01a0…","status":"busy","pending":0,"active_turn_id":"01b1…",
+ "tokens":{"input":14031,"output":245},
  "ended":{"origin":"019f…","status":"completed","final":"Done"},
  "cursor":"5f3c-42.a81d","lines":["read parser.py"],"gap":false}
 ```
 
 - `thread_id` identifies the resolved thread. Its stored `status` is `idle`, `busy`, `approval` or `unloaded`. `pending` counts unanswered escalations. `active_turn_id` is null when no turn runs.
+- `tokens` is null until the daemon reports usage while the bridge hosts the thread. Then `tokens.input` counts input tokens in the latest model request and `tokens.output` counts all output tokens for the thread so far. A usage update alone does not end a wait. The next reply includes the latest counts, even on timeout.
 - `ended` is null until the bridge records a turn end. It then holds the most recently recorded turn’s `origin`, `status` (`completed`, `failed` or `interrupted`) and `final` (the answer or failure text). A newer turn can be active at the same time. If the bridge loses track of an active turn and cannot find it in the recovered history, it clears both `active_turn_id` and `ended`.
 - `lines` contains all retained activity, or only lines after `--after CURSOR`. The bridge keeps the last 200 lines per hosted thread in memory. The opaque `cursor` marks the returned state and the end of the returned lines. `gap` is true if the supplied cursor predates the retained lines or comes from before a bridge restart or a stop and resume.
 - `--wait SECONDS` defaults to 0. The call returns immediately for new lines, a gap or a change in `status`, `pending`, `active_turn_id` or `ended` since the supplied cursor. Otherwise it waits up to that many seconds for a change. A timeout returns the current state with empty `lines`.

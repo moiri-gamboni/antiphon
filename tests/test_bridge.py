@@ -2933,7 +2933,7 @@ def test_feed_reports_state_and_lines(short_tmp):
         async with Rig(short_tmp) as rig:
             await rig.start_thread()
             for message in APPROVED.messages:
-                if message.get("method") in ("turn/started", "turn/completed", "item/started", "item/completed"):
+                if message.get("method") in ("turn/started", "turn/completed", "item/started", "item/completed", "thread/tokenUsage/updated"):
                     for target in (THREAD_ID, "other"):
                         await rig.bridge._on_notification(message["method"], for_thread(message["params"], target))
             assert rig.bridge.activity.after("other", None)[0] == []
@@ -2941,11 +2941,51 @@ def test_feed_reports_state_and_lines(short_tmp):
             assert feed.pop("cursor")
             assert feed == {
                 "thread_id": THREAD_ID, "status": "idle", "active_turn_id": None, "pending": 0, "gap": False,
+                "tokens": {"input": 14224, "output": 250},
                 "ended": {"origin": APPROVED.notifications("turn/started")[0]["turn"]["id"],
                           "status": "completed", "final": "DONE"},
                 "lines": ["thinking", "I’ll create the requested file at that exact path, requesting permission if the sandbox requires it.",
                           "thinking", "$ touch"],
             }
+
+    run(body())
+
+
+def test_feed_usage_only_counts_while_hosted(short_tmp):
+    async def body():
+        async with Rig(short_tmp) as rig:
+            target = {"target": THREAD_ID}
+            usage = for_thread(APPROVED.notifications("thread/tokenUsage/updated")[1])
+            await rig.bridge.on_token_usage(usage)
+            await rig.start_thread()
+            assert (await rig.bridge.dispatch("feed", target, HUMAN))["tokens"] is None
+            await rig.bridge.on_token_usage(usage)
+            assert (await rig.bridge.dispatch("feed", target, HUMAN))["tokens"] == {"input": 14031, "output": 245}
+            await rig.bridge.dispatch("stop", target, HUMAN)
+            await rig.bridge.dispatch("resume", target, HUMAN)
+            assert (await rig.bridge.dispatch("feed", target, HUMAN))["tokens"] is None
+
+    run(body())
+
+
+def test_feed_usage_rides_on_timeout_without_waking_the_poll(short_tmp):
+    async def body():
+        async with Rig(short_tmp) as rig:
+            await rig.start_thread()
+            target = {"target": THREAD_ID}
+            first = await rig.bridge.dispatch("feed", target, HUMAN)
+            notices = APPROVED.notifications("thread/tokenUsage/updated")
+            await rig.bridge.on_token_usage(for_thread(notices[0]))
+            poll = {**target, "after": first["cursor"], "wait": 0.2}
+            clock = asyncio.get_running_loop().time
+            start = clock()
+            waiting = asyncio.create_task(rig.bridge.dispatch("feed", poll, HUMAN))
+            await asyncio.sleep(0)
+            await rig.bridge.on_token_usage(for_thread(notices[1]))
+            reply = await waiting
+            assert clock() - start >= 0.19
+            assert reply["cursor"] == first["cursor"]
+            assert reply["tokens"] == {"input": 14031, "output": 245}
 
     run(body())
 

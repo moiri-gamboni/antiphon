@@ -957,12 +957,15 @@ def test_feed_prints_one_object_and_accepts_a_cursor(rig, capsys):
     rig.daemon.notify("item/started", for_thread(command))
     code, out, err = rig.run("feed", "helper", "--wait", "1", capsys=capsys)
     assert code == 0 and json.loads(out)["lines"] == ["$ touch"]
+    assert json.loads(out)["tokens"] is None
     cursor = json.loads(out)["cursor"]
+    rig.daemon.notify("thread/tokenUsage/updated", for_thread(capture.notifications("thread/tokenUsage/updated")[1]))
     message = capture.notifications("item/started")[1]
     rig.daemon.notify("item/started", for_thread(message))
     code, out, err = rig.run("feed", THREAD_ID, "--after", cursor, "--wait", "1", capsys=capsys)
     assert code == 0
     assert json.loads(out)["lines"] == ["thinking"]
+    assert json.loads(out)["tokens"] == {"input": 14031, "output": 245}
 
 
 def test_feed_makes_one_attempt_when_the_bridge_is_gone(tmp_path, monkeypatch, capsys):
