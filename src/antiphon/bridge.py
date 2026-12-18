@@ -25,6 +25,7 @@ import sys
 import time
 import uuid
 from collections import deque
+from dataclasses import dataclass
 from pathlib import Path
 
 from antiphon import activity, callers, ipc, peers
@@ -86,6 +87,12 @@ RECOVERED_TURNS = 5  # how far back to look for the turn that was running; messa
 
 class AlreadyRunning(Exception):
     """Another bridge answers on the control socket."""
+
+
+@dataclass
+class DisplacedTurn:
+    origin: str
+    superseded: bool = False
 
 
 class PeerChild:
@@ -286,7 +293,7 @@ class Bridge:
         self._feed_events: dict[str, asyncio.Event] = {}
         self._turn_waiters: dict[str, list[tuple[str | None, asyncio.Future]]] = {}
         # A delivery reply can overtake a previous turn's queued notifications.
-        self._displaced: dict[str, dict[str, str]] = {}
+        self._displaced: dict[str, dict[str, DisplacedTurn]] = {}
         self._delivery_locks: dict[str, asyncio.Lock] = {}
         self._continuing: dict[str, list[tuple[str, dict]]] = {}
         self.last_reconcile: float | None = None
@@ -621,7 +628,7 @@ class Bridge:
         previous = thread.active_turn_id
         if previous != turn_id:
             if previous and origin is None:
-                self._displaced.setdefault(thread.thread_id, {})[previous] = record["origin"] or previous
+                self._displaced.setdefault(thread.thread_id, {})[previous] = DisplacedTurn(record["origin"] or previous)
                 self._carried_on.discard(thread.thread_id)
                 self._cut_off.discard(thread.thread_id)
             record["origin"] = origin or turn_id
@@ -660,13 +667,21 @@ class Bridge:
         if record["ended_turn"] == turn_id:
             return
         active = thread.active_turn_id
-        displaced = self._displaced.get(thread.thread_id, {}).pop(turn_id, None)
+        pending = self._displaced.get(thread.thread_id, {})
+        displaced = pending.get(turn_id)
         if active and active != turn_id and not displaced:
             return
         status, final = _outcome(turn)
-        origin = displaced or record["origin"] or turn_id
-        if displaced and not active:
-            # A newer answer has already been published.
+        origin = displaced.origin if displaced else record["origin"] or turn_id
+        # Displacement order is turn order. Earlier waiters still need their
+        # answers, but those answers must never replace a later published end.
+        for earlier in pending.values():
+            if earlier is displaced:
+                break
+            earlier.superseded = True
+        if displaced:
+            del pending[turn_id]
+        if displaced and displaced.superseded:
             self._wake_waiters(thread.thread_id, status, final, origin)
             return
         record.update(ended_turn=turn_id, ended_origin=origin)
@@ -938,7 +953,7 @@ class Bridge:
             if active not in displaced:
                 return
             if turn is None:
-                self._wake_waiters(thread.thread_id, "failed", f"failed: turn {active} is missing from history", displaced.pop(active))
+                self._wake_waiters(thread.thread_id, "failed", f"failed: turn {active} is missing from history", displaced.pop(active).origin)
             elif turn["status"] != "inProgress":
                 self._record_recovered_end(thread, turn)
             return
@@ -1523,7 +1538,8 @@ class Bridge:
         elif delivery.turn_id == thread.active_turn_id:
             origin = record["origin"]
         else:
-            origin = self._displaced.get(thread.thread_id, {}).get(delivery.turn_id, delivery.turn_id)
+            displaced = self._displaced.get(thread.thread_id, {}).get(delivery.turn_id)
+            origin = displaced.origin if displaced else delivery.turn_id
         return {"kind": delivery.kind, "turn_id": delivery.turn_id, "origin": origin,
                 "thread_id": thread.thread_id, "name": thread.name}
 

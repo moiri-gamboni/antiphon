@@ -3177,13 +3177,30 @@ def test_overlapping_turns_keep_answers_and_waiters_separate(short_tmp, order):
     run(body())
 
 
+async def pause_recovery(rig, window, missing=False):
+    reading, release = asyncio.Event(), asyncio.Event()
+    rig.fake.replies["thread/turns/list"] = turns_list() if missing else turns_list(answer(TURN_ID, "first")["turn"])
+    method = "thread/resume" if window == "resume" else "thread/turns/list"
+    reply = rig.fake.replies[method]
+
+    async def delayed(params):
+        rig.fake.replies[method] = reply
+        reading.set()
+        await release.wait()
+        return reply
+
+    rig.fake.replies[method] = delayed
+    await rig.fake.drop()
+    await asyncio.wait_for(reading.wait(), 1)
+    return release
+
+
 @pytest.mark.parametrize("window", ["resume", "history"])
 @pytest.mark.parametrize("missing", [False, True])
 def test_fresh_delivery_during_recovery_has_its_own_origin(short_tmp, window, missing):
     async def body():
         async with Rig(short_tmp) as rig:
             await rig.start_thread(prompt="first")
-            reading, release = asyncio.Event(), asyncio.Event()
             announced = []
 
             async def announce(thread, final):
@@ -3191,20 +3208,9 @@ def test_fresh_delivery_during_recovery_has_its_own_origin(short_tmp, window, mi
 
             rig.bridge._announce_turn_end = announce
 
-            async def delayed(params):
-                rig.fake.replies[method] = reply
-                reading.set()
-                await release.wait()
-                return reply
-
-            rig.fake.replies["thread/turns/list"] = turns_list() if missing else turns_list(answer(TURN_ID, "first")["turn"])
-            method = "thread/resume" if window == "resume" else "thread/turns/list"
-            reply = rig.fake.replies[method]
-            rig.fake.replies[method] = delayed
             rig.fake.replies["turn/start"] = start_turn_reply("next")
             waiting = asyncio.create_task(rig.bridge.dispatch("wait", {"target": THREAD_ID}, HUMAN))
-            await rig.fake.drop()
-            await asyncio.wait_for(reading.wait(), 1)
+            release = await pause_recovery(rig, window, missing)
             sent = await rig.bridge.dispatch("send", {"target": THREAD_ID, "text": "next"}, HUMAN)
             release.set()
             assert sent["turn_id"] == sent["origin"] == "next"
@@ -3316,15 +3322,22 @@ def test_fast_carry_on_does_not_disable_the_next_recovery(short_tmp):
     run(body())
 
 
-def test_older_completion_cannot_replace_the_newer_answer(short_tmp):
+@pytest.mark.parametrize("third", [False, True])
+def test_older_completion_cannot_replace_the_newer_answer(short_tmp, third):
     async def body():
         async with Rig(short_tmp) as rig:
             await rig.start_thread(prompt="first")
             thread = rig.bridge.state.threads[THREAD_ID]
-            rig.fake.replies["turn/start"] = start_turn_reply("next")
+            waiting = asyncio.create_task(rig.bridge.dispatch("wait", {"target": THREAD_ID}, HUMAN))
+            release = await pause_recovery(rig, "history")
+            rig.fake.replies["turn/start"] = [start_turn_reply("next"), start_turn_reply("third")]
             await rig.bridge.dispatch("send", {"target": THREAD_ID, "text": "next"}, HUMAN)
             await rig.bridge.on_turn_completed(answer("next", "second"))
-            await rig.bridge.on_turn_completed(answer(TURN_ID, "first"))
+            if third:
+                await rig.bridge.dispatch("send", {"target": THREAD_ID, "text": "third"}, HUMAN)
+            release.set()
+            assert (await asyncio.wait_for(waiting, 1))["final"] == "first"
+            assert thread.active_turn_id == ("third" if third else None)
             assert rig.bridge.turn_end(thread) == {"origin": "next", "status": "completed", "final": "second"}
 
     run(body())
