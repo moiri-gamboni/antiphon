@@ -169,9 +169,6 @@ def read_instructions(path: str) -> str:
 
 
 def verb_start(args, client: Client) -> int:
-    if args.json and (args.wait or args.visible or args.claude):
-        print("antiphon: --json cannot be combined with --wait, --visible or --claude", file=sys.stderr)
-        return 2
     misplaced = _misplaced_option(args.prompt)
     if misplaced is not None:
         print(f'antiphon: {misplaced} goes before the --: antiphon start {misplaced} -- "<brief>"', file=sys.stderr)
@@ -249,9 +246,6 @@ def _start_claude(args, client: Client, instructions: str | None) -> int:
 
 
 def verb_send(args, client: Client) -> int:
-    if args.json and (args.wait or args.queue):
-        print("antiphon: --json cannot be combined with --wait or --queue", file=sys.stderr)
-        return 2
     misplaced = _misplaced_option(args.text)
     if misplaced is not None:
         print(f'antiphon: {misplaced} goes before the --: antiphon send {args.target} {misplaced} -- "<text>"', file=sys.stderr)
@@ -784,6 +778,12 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    if args.verb == "start" and args.json and (args.wait or args.visible or args.claude):
+        print("antiphon: --json cannot be combined with --wait, --visible or --claude", file=sys.stderr)
+        return 2
+    if args.verb == "send" and args.json and (args.wait or args.queue):
+        print("antiphon: --json cannot be combined with --wait or --queue", file=sys.stderr)
+        return 2
     if args.verb == "bridge":
         from antiphon import bridge
 

@@ -937,14 +937,17 @@ def test_send_json_prints_one_object(rig, capsys):
     ("start", "--wait"), ("start", "--visible"), ("start", "--claude"),
     ("send", "--wait"), ("send", "--queue"),
 ])
-def test_json_is_refused_with_wait(tmp_path, capsys, verb, flag):
+def test_json_conflicts_are_refused_before_connecting(tmp_path, capsys, monkeypatch, verb, flag):
+    def unavailable(home):
+        raise ipc.BridgeUnreachable("no bridge")
+
+    monkeypatch.setenv("ANTIPHON_HOME", str(tmp_path))
+    monkeypatch.setattr(cli, "connect", unavailable)
     target = ["helper"] if verb == "send" else []
-    args = cli.build_parser().parse_args([verb, *target, "--json", flag, "--", "go"])
-    client = RecordingClient(tmp_path)
-    assert cli.VERBS[verb](args, client) == 2
+    assert cli.main([verb, *target, "--json", flag, "--", "go"]) == 2
     out, err = capsys.readouterr()
     assert "--json" in err and flag in err
-    assert not out and not client.calls
+    assert not out
 
 
 def test_feed_prints_one_object_and_accepts_a_cursor(rig, capsys):
