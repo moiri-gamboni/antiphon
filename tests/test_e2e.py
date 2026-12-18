@@ -47,8 +47,12 @@ async def until(condition, timeout: float = 5):
 def for_thread(params: dict, thread_id: str = THREAD_ID) -> dict:
     params = copy.deepcopy(params)
     params["threadId"] = thread_id
-    if "turn" in params:
-        params["turn"]["id"] = TURN_STARTED["turn"]["id"]
+    return params
+
+
+def for_started_turn(params: dict) -> dict:
+    params = for_thread(params)
+    params["turn"]["id"] = TURN_STARTED["turn"]["id"]
     return params
 
 
@@ -201,7 +205,7 @@ def test_turn_completed_reports_the_final_answer_to_the_spawner_then_the_idle_no
             await rig.subscribed_by_the_session()
             await asyncio.wait_for(rig.fake.wait_request("thread/name/set"), 5)
             await rig.bridge.dispatch("send", {"target": "helper", "text": "go"}, rig.caller)
-            await rig.fake.notify("turn/completed", for_thread(COMPLETED_NOTICE))
+            await rig.fake.notify("turn/completed", for_started_turn(COMPLETED_NOTICE))
             frames = await rig.frames(2, timeout=5.0)
             return frames, rig.child_sock()
 
@@ -225,7 +229,7 @@ def test_a_final_answer_over_64_kib_reaches_the_spawner_whole(short_tmp):
         async with Rig(short_tmp) as rig:
             await rig.start_thread()
             await rig.bridge.dispatch("send", {"target": "helper", "text": "go"}, rig.caller)
-            notice = for_thread(COMPLETED_NOTICE)
+            notice = for_started_turn(COMPLETED_NOTICE)
             for item in notice["turn"]["items"]:
                 if item.get("type") == "agentMessage":
                     item["text"] = big
@@ -245,7 +249,7 @@ def test_a_failed_turn_reports_the_failure_and_no_report_skips_the_message(short
             rig.send_to_child(CAPTURED_NOTIFY)
             await rig.subscribed_by_the_session()
             await rig.bridge.dispatch("send", {"target": "helper", "text": "go"}, rig.caller)
-            await rig.fake.notify("turn/completed", for_thread(FAILED_TURN))
+            await rig.fake.notify("turn/completed", for_started_turn(FAILED_TURN))
             return await rig.frames(1, timeout=5.0), await rig.frames(2, timeout=0.5)
 
     frames, more = run(body())
