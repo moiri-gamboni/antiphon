@@ -18,7 +18,7 @@ uv run pytest -q -W error      # the whole suite, which GitHub Actions also runs
 ./install.sh install            # skills + background service; --no-service, --human-approvals; ./install.sh uninstall reverses it
 ```
 
-An installed `antiphon` is a copy: after a change, `uv tool install --reinstall .`, then restart the bridge (`systemctl --user restart antiphon`, or kill the `antiphon bridge` process and let the next command start one), since a running bridge keeps the old code. Threads survive in the Codex daemon.
+An installed `antiphon` is a copy: after a change, `uv tool install --reinstall .`, then restart the bridge (`systemctl --user restart antiphon`, or kill the `antiphon bridge` process and run `antiphon ping` to start one), since a running bridge keeps the old code. Threads survive in the Codex daemon. `feed` never starts a bridge.
 
 ## Conventions
 
