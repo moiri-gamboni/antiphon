@@ -2985,13 +2985,75 @@ def test_feed_wait_returns_early(short_tmp, event):
     run(body())
 
 
-def test_feed_wait_times_out_with_no_change(short_tmp):
+def test_feed_returns_completion_between_idle_reply_and_next_poll(short_tmp):
     async def body():
         async with Rig(short_tmp) as rig:
             await rig.start_thread()
+            await rig.bridge.on_turn_completed(answer("previous", "old"))
+            target = {"target": THREAD_ID}
+            await rig.bridge.dispatch("send", {**target, "text": "next"}, HUMAN)
+            busy = await rig.bridge.dispatch("feed", target, HUMAN)
+            poll = {**target, "after": busy["cursor"], "wait": 20}
+            waiting = asyncio.create_task(rig.bridge.dispatch("feed", poll, HUMAN))
+            await asyncio.sleep(0)
+            idle = next(n for n in APPROVED.notifications("thread/status/changed") if n["status"]["type"] == "idle")
+            await rig.bridge.on_thread_status_changed(for_thread(idle))
+            reply = await asyncio.wait_for(waiting, 1)
+            assert reply["status"] == "idle" and reply["active_turn_id"] == TURN_ID
+            assert reply["ended"]["origin"] == "previous"
+            await rig.bridge.on_turn_completed(answer(TURN_ID, "new"))
+            poll["after"] = reply["cursor"]
+            done = await asyncio.wait_for(rig.bridge.dispatch("feed", poll, HUMAN), 1)
+            assert done["ended"] == {"origin": TURN_ID, "status": "completed", "final": "new"}
+            assert done["active_turn_id"] is None and not done["lines"] and not done["gap"]
+
+    run(body())
+
+
+@pytest.mark.parametrize("change", ["status", "active", "pending"])
+@pytest.mark.parametrize("between", [True, False])
+def test_feed_reports_state_changes_without_lines(short_tmp, change, between):
+    async def body():
+        async with Rig(short_tmp) as rig:
+            await rig.start_thread(review_by_parent=True, prompt="go")
+            target = {"target": THREAD_ID}
+            first = await rig.bridge.dispatch("feed", target, HUMAN)
+            poll = {**target, "after": first["cursor"], "wait": 20}
+            waiting = rig.bridge.dispatch("feed", poll, HUMAN)
+            if not between:
+                waiting = asyncio.create_task(waiting)
+                await asyncio.sleep(0)
+            if change == "pending":
+                capture = load_fixture("user-reviewer-request-unanswered.jsonl")
+                request = capture.server_requests("item/commandExecution/requestApproval")[0]
+                await rig.bridge.on_server_request(request["id"], request["method"], for_thread(request["params"]))
+            elif change == "active":
+                started = for_thread(APPROVAL.notifications("turn/started")[0])
+                started["turn"]["id"] = "next"
+                await rig.bridge.on_turn_started(started)
+            else:
+                idle = next(n for n in APPROVED.notifications("thread/status/changed") if n["status"]["type"] == "idle")
+                await rig.bridge.on_thread_status_changed(for_thread(idle))
+            reply = await asyncio.wait_for(waiting, 1)
+            assert reply["pending"] == (1 if change == "pending" else 0)
+            assert reply["active_turn_id"] == ("next" if change == "active" else TURN_ID)
+            assert reply["status"] == ("idle" if change == "status" else "busy")
+            assert not reply["lines"] and not reply["gap"]
+
+    run(body())
+
+
+@pytest.mark.parametrize("after", [False, True])
+def test_feed_wait_times_out_with_no_change(short_tmp, after):
+    async def body():
+        async with Rig(short_tmp) as rig:
+            await rig.start_thread()
+            args = {"target": THREAD_ID}
+            if after:
+                args["after"] = (await rig.bridge.dispatch("feed", args, HUMAN))["cursor"]
             clock = asyncio.get_running_loop().time
             start = clock()
-            feed = await rig.bridge.dispatch("feed", {"target": THREAD_ID, "wait": 0.2}, HUMAN)
+            feed = await rig.bridge.dispatch("feed", {**args, "wait": 0.2}, HUMAN)
             assert 0.19 <= clock() - start < 1
             assert feed["lines"] == []
 
@@ -3362,7 +3424,7 @@ def test_two_feed_callers_wake_together(short_tmp, event):
     async def body():
         async with Rig(short_tmp) as rig:
             await rig.start_thread()
-            cursor = rig.bridge.activity.after(THREAD_ID, None)[1]
+            cursor = (await rig.bridge.dispatch("feed", {"target": THREAD_ID}, HUMAN))["cursor"]
             args = {"target": THREAD_ID, "after": cursor, "wait": 5}
             polls = [asyncio.create_task(rig.bridge.dispatch("feed", args, HUMAN)) for _ in range(2)]
             await asyncio.sleep(0)

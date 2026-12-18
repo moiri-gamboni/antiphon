@@ -15,6 +15,7 @@ requests the daemon sends us, replaced by the approvals module).
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
@@ -654,6 +655,8 @@ class Bridge:
         elif not record["origin"]:
             record["origin"] = turn_id
         thread.active_turn_id = turn_id
+        if previous != turn_id:
+            self._wake_feed(thread.thread_id)
         self._set_status(thread, "busy")
 
     async def on_turn_started(self, params) -> None:
@@ -993,6 +996,7 @@ class Bridge:
         if turn["status"] == "inProgress":
             # Resume distinguishes a running turn from one blocked on approval.
             thread.active_turn_id = turn["id"]
+            self._wake_feed(thread.thread_id)
             return
         if turn["status"] == "interrupted" and turn.get("completedAt") is None:
             # A turn a daemon restart took down never completes (restart-mid-turn.jsonl), where
@@ -1590,25 +1594,38 @@ class Bridge:
             status, final = thread.outcome or thread.status, thread.final
         return {"status": status, "final": final, "thread_id": thread.thread_id}
 
+    def _feed_snapshot(self, thread: ThreadState, position: str | None) -> dict:
+        state = {
+            "thread_id": thread.thread_id, "status": thread.status, "active_turn_id": thread.active_turn_id,
+            "pending": sum(not p["resolved"] for p in thread.pending), "ended": self.turn_end(thread),
+        }
+        # A turn can finish between polls without adding a line. Each caller's
+        # cursor identifies both the state it saw and its place in the log.
+        stamp = hashlib.blake2s(json.dumps(state).encode(), digest_size=16).hexdigest()
+        lines, cursor, gap = self.activity.after(thread.thread_id, position)
+        return {**state, "lines": lines, "cursor": f"{cursor}.{stamp}", "gap": gap}
+
     async def op_feed(self, args: dict, caller: Caller) -> dict:
         thread = self.resolve(args["target"])
-        thread_id = thread.thread_id
         after = args.get("after")
-        lines, cursor, gap = self.activity.after(thread_id, after)
+        position = after.partition(".")[0] if after is not None else None
+        reply = self._feed_snapshot(thread, position)
         wait = args.get("wait", 0)
-        if wait > 0 and not lines and not gap:
-            event = self._feed_events.setdefault(thread_id, asyncio.Event())
-            try:
-                await asyncio.wait_for(event.wait(), wait)
-            except TimeoutError:
-                pass  # An unchanged snapshot is a successful poll.
+        if wait <= 0 or reply["lines"] or reply["gap"]:
+            return reply
+        baseline = after or reply["cursor"]
+        try:
+            async with asyncio.timeout(wait):
+                while reply["cursor"] == baseline:
+                    event = self._feed_events.setdefault(thread.thread_id, asyncio.Event())
+                    await event.wait()
+                    self._require_hosted(thread)
+                    reply = self._feed_snapshot(thread, position)
+        except TimeoutError:
+            # A change or stop can coincide with the deadline.
             self._require_hosted(thread)
-            lines, cursor, gap = self.activity.after(thread_id, after)
-        return {
-            "thread_id": thread_id, "status": thread.status, "active_turn_id": thread.active_turn_id,
-            "pending": sum(not p["resolved"] for p in thread.pending), "ended": self.turn_end(thread),
-            "lines": lines, "cursor": cursor, "gap": gap,
-        }
+            return self._feed_snapshot(thread, position)
+        return reply
 
     async def op_status(self, args: dict, caller: Caller) -> dict:
         target = args.get("target")

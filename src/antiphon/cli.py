@@ -719,7 +719,7 @@ def build_parser() -> argparse.ArgumentParser:
     feed.add_argument("target")
     feed.add_argument("--after", metavar="CURSOR", help="only lines after this cursor (default all retained lines)")
     feed.add_argument("--wait", type=float, default=0, metavar="SECONDS",
-                      help="wait up to this long for a line, status change or turn end (default 0)")
+                      help="wait up to this long for new lines or a change in thread state since the cursor (default 0)")
 
     wait = add_verb(sub, "wait", help="wait for the thread's turn, or a Claude Code session's next idle, and print the outcome")
     wait.add_argument("target")

@@ -177,6 +177,8 @@ class Approvals:
 
     def _store(self, peer: Peer, records: list[Pending]) -> None:
         peer.pending = [dataclasses.asdict(p) for p in records]
+        if isinstance(peer, ThreadState):
+            self.bridge._wake_feed(peer.thread_id)
         self.bridge.save()
 
     def _add(self, peer: Peer, record: Pending) -> None:

@@ -227,8 +227,8 @@ On success, `--json` prints one object on stdout. Warnings go to stderr. Combini
 
 - `thread_id` identifies the resolved thread. Its stored `status` is `idle`, `busy`, `approval` or `unloaded`. `pending` counts unanswered escalations. `active_turn_id` is null when no turn runs.
 - `ended` is null until the bridge records a turn end. It then holds the most recently recorded turn’s `origin`, `status` (`completed`, `failed` or `interrupted`) and `final` (the answer or failure text). A newer turn can be active at the same time. If the bridge loses track of an active turn and cannot find it in the recovered history, it clears both `active_turn_id` and `ended`.
-- `lines` contains all retained activity, or only lines after `--after CURSOR`. The bridge keeps the last 200 lines per hosted thread in memory. `cursor` marks the end of the returned lines. `gap` is true if the supplied cursor predates the retained lines or comes from before a bridge restart or a stop and resume.
-- `--wait SECONDS` defaults to 0. With no new lines or gap, the call waits up to that many seconds for a line, a status change or a turn end. A timeout returns the current state with empty `lines`.
+- `lines` contains all retained activity, or only lines after `--after CURSOR`. The bridge keeps the last 200 lines per hosted thread in memory. The opaque `cursor` marks the returned state and the end of the returned lines. `gap` is true if the supplied cursor predates the retained lines or comes from before a bridge restart or a stop and resume.
+- `--wait SECONDS` defaults to 0. The call returns immediately for new lines, a gap or a change in `status`, `pending`, `active_turn_id` or `ended` since the supplied cursor. Otherwise it waits up to that many seconds for a change. A timeout returns the current state with empty `lines`.
 
 ### Activity lines
 
