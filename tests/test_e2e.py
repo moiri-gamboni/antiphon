@@ -47,6 +47,8 @@ async def until(condition, timeout: float = 5):
 def for_thread(params: dict, thread_id: str = THREAD_ID) -> dict:
     params = copy.deepcopy(params)
     params["threadId"] = thread_id
+    if "turn" in params:
+        params["turn"]["id"] = TURN_STARTED["turn"]["id"]
     return params
 
 

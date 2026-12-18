@@ -36,6 +36,8 @@ COMPLETED_NOTICE = [n for n in HOOK_ORDER.notifications("turn/completed") if n["
 def for_thread(params: dict, thread_id: str = THREAD_ID) -> dict:
     params = copy.deepcopy(params)
     params["threadId"] = thread_id
+    if "turn" in params:
+        params["turn"]["id"] = TURN_ID
     return params
 
 
@@ -947,10 +949,13 @@ def test_json_is_refused_with_wait(tmp_path, capsys, verb, flag):
 
 def test_feed_prints_one_object_and_accepts_a_cursor(rig, capsys):
     assert rig.run("start", "-n", "helper", "-C", str(rig.tmp), capsys=capsys)[0] == 0
-    code, out, err = rig.run("feed", "helper", capsys=capsys)
-    assert code == 0
+    capture = load_fixture("auto-review-approved.jsonl")
+    command = next(p for p in capture.notifications("item/started") if p["item"]["type"] == "commandExecution")
+    rig.daemon.notify("item/started", for_thread(command))
+    code, out, err = rig.run("feed", "helper", "--wait", "1", capsys=capsys)
+    assert code == 0 and json.loads(out)["lines"] == ["$ touch"]
     cursor = json.loads(out)["cursor"]
-    message = load_fixture("auto-review-approved.jsonl").notifications("item/started")[1]
+    message = capture.notifications("item/started")[1]
     rig.daemon.notify("item/started", for_thread(message))
     code, out, err = rig.run("feed", THREAD_ID, "--after", cursor, "--wait", "1", capsys=capsys)
     assert code == 0
@@ -986,3 +991,18 @@ def test_start_with_a_prompt_reports_an_old_bridge_that_ignored_it(tmp_path, cap
     out, err = capsys.readouterr()
     assert not out and "helper" in err and THREAD_ID in err and "restart" in err
     assert len(client.calls) == 1
+
+def test_start_wait_ignores_an_unrelated_completion(rig, capsys):
+    def finish():
+        rig.daemon.wait_request("turn/start")
+        unrelated = for_thread(COMPLETED_NOTICE)
+        unrelated["turn"]["id"] = "previous"
+        unrelated["turn"]["items"][-1]["text"] = "wrong answer"
+        rig.daemon.notify("turn/completed", unrelated)
+
+    worker = threading.Thread(target=finish)
+    worker.start()
+    code, out, err = rig.run("start", "-n", "helper", "-C", str(rig.tmp), "--wait", "--timeout", "0.2",
+                             "--", "go", capsys=capsys)
+    worker.join()
+    assert code == 4 and "wrong answer" not in out
