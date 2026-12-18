@@ -2944,7 +2944,7 @@ def test_feed_reports_state_and_lines(short_tmp):
                 "ended": {"origin": APPROVED.notifications("turn/started")[0]["turn"]["id"],
                           "status": "completed", "final": "DONE"},
                 "lines": ["thinking", "I’ll create the requested file at that exact path, requesting permission if the sandbox requires it.",
-                          "thinking", "$ touch", "✓ exit 0"],
+                          "thinking", "$ touch"],
             }
 
     run(body())

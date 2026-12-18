@@ -222,7 +222,7 @@ On success, `--json` prints one object on stdout. Warnings go to stderr. Combini
 ```json
 {"thread_id":"01a0…","status":"busy","pending":0,"active_turn_id":"01b1…",
  "ended":{"origin":"019f…","status":"completed","final":"Done"},
- "cursor":"5f3c-42","lines":["read parser.py","✓ exit 0"],"gap":false}
+ "cursor":"5f3c-42.a81d","lines":["read parser.py"],"gap":false}
 ```
 
 - `thread_id` identifies the resolved thread. Its stored `status` is `idle`, `busy`, `approval` or `unloaded`. `pending` counts unanswered escalations. `active_turn_id` is null when no turn runs.
@@ -236,7 +236,7 @@ Each line has at most 300 characters, or 2,000 for commentary. Control character
 
 | Item | At start | At completion |
 |---|---|---|
-| Command | First action only, as `read NAME`, `list PATH`, `search QUERY in PATH` or `$ EXECUTABLE` | `✓ exit 0` or `✗ exit CODE`. With no exit code, `✗ STATUS`, including `✗ declined` |
+| Command | First action only, as `read NAME`, `list PATH`, `search QUERY in PATH` or `$ EXECUTABLE` | No line for exit code 0. A nonzero exit code gives `✗ exit CODE`. With no exit code, `✗ STATUS`, including `✗ declined` |
 | Agent message | — | Message text unless tagged `final_answer`. The answer is in `ended.final`. |
 | Reasoning | `thinking` | Summary strings joined by spaces if any is nonempty |
 | File change | `edit` and the comma-separated file names without directories | — |

@@ -58,10 +58,10 @@ def _started(item: dict) -> str | None:
 def _completed(item: dict) -> str | None:
     match item["type"]:
         case "commandExecution":
-            code = item["exitCode"]
+            code = item.get("exitCode")  # Optional as well as nullable in the schema.
             if code is None:
                 return f"✗ {item['status']}"
-            return "✓ exit 0" if code == 0 else f"✗ exit {code}"
+            return None if code == 0 else f"✗ exit {code}"
         case "agentMessage" if item.get("phase") != "final_answer":
             return item["text"]
         case "reasoning" if any(item["summary"]):

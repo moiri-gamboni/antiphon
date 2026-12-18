@@ -19,11 +19,11 @@ def item(capture, method, kind, index=0):
     (APPROVED, "userMessage", 0, None, None),
     (APPROVED, "agentMessage", 0, None, COMMENT),
     (APPROVED, "agentMessage", 1, None, None),
-    (APPROVED, "commandExecution", 0, "$ touch", "✓ exit 0"),
-    (SHAPES, "commandExecution", 0, "read probe-shapes.txt", "✓ exit 0"),
-    (SHAPES, "commandExecution", 1, "list objects", "✓ exit 0"),
-    (SHAPES, "commandExecution", 2, "search blue in probe-shapes.txt", "✓ exit 0"),
-    (SHAPES, "commandExecution", 3, "$ printf", "✓ exit 0"),
+    (APPROVED, "commandExecution", 0, "$ touch", None),
+    (SHAPES, "commandExecution", 0, "read probe-shapes.txt", None),
+    (SHAPES, "commandExecution", 1, "list objects", None),
+    (SHAPES, "commandExecution", 2, "search blue in probe-shapes.txt", None),
+    (SHAPES, "commandExecution", 3, "$ printf", None),
     (SHAPES, "fileChange", 0, "edit probe-shapes.txt", None),
     (SHAPES, "mcpToolCall", 0, "tool exa.web_search_exa", None),
     (SHAPES, "webSearch", 0, None, "search site:developers.openai.com/codex/config-reference model_reasoning_summary"),
@@ -120,6 +120,10 @@ def test_declined_command_has_no_exit_code(fixture):
     command = item(load_fixture(fixture), "item/completed", "commandExecution")
     assert line("item/completed", command) == "✗ declined"
     assert line("item/completed", dict(command, status="failed")) == "✗ failed"
+    # The schema also permits omitting exitCode entirely.
+    without_code = dict(command)
+    del without_code["exitCode"]
+    assert line("item/completed", without_code) == "✗ declined"
 
 
 def test_old_cursor_is_a_gap_after_stop_and_resume(short_tmp):
