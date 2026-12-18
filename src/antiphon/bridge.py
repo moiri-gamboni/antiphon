@@ -1037,7 +1037,7 @@ class Bridge:
             log.warning("%s could not be told to carry on after the daemon restart: %r", thread.name, e)
             return False
         if delivery is None:
-            return True  # A newer turn superseded this recovery while it waited for delivery.
+            return False  # A newer send won the race, so the cut-off turn remains interrupted.
         self._cut_off.discard(thread.thread_id)
         if thread.active_turn_id == delivery.turn_id:
             self._carried_on.add(thread.thread_id)

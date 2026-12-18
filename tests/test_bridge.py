@@ -873,6 +873,34 @@ def test_a_turn_a_daemon_restart_cut_off_is_carried_on_and_the_wait_gets_its_ans
     assert carried_on["sandboxPolicy"] == {"type": "workspaceWrite", "networkAccess": True}
 
 
+def test_a_send_overtaking_carry_on_interrupts_the_original_waiter(short_tmp):
+    async def body():
+        async with Rig(short_tmp) as rig:
+            await rig.start_thread(prompt="first")
+            target = {"target": THREAD_ID}
+            waiting = asyncio.create_task(rig.bridge.dispatch("wait", target, HUMAN))
+            deliver = rig.bridge._deliver_into
+
+            async def overtaken(thread, text, **kwargs):
+                if kwargs.get("carry_from"):
+                    # The fresh send wins the delivery lock before the continuation.
+                    await rig.bridge.dispatch("send", {**target, "text": "next"}, HUMAN)
+                return await deliver(thread, text, **kwargs)
+
+            rig.bridge._deliver_into = overtaken
+            rig.fake.replies["thread/turns/list"] = restarted_mid_turn()
+            rig.fake.replies["turn/start"] = start_turn_reply("next")
+            await rig.fake.drop()
+            await until(lambda: rig.bridge.state.threads[THREAD_ID].active_turn_id == "next")
+            result = await asyncio.wait_for(waiting, 1)
+            assert result["status"] == "interrupted"
+            assert result["final"].startswith("interrupted: the Codex daemon restarted while the turn was running")
+            assert rig.bridge.state.threads[THREAD_ID].active_turn_id == "next"
+            assert turn_texts(rig) == ["first", "next"]
+
+    run(body())
+
+
 def test_a_turn_cut_off_twice_before_it_ends_is_reported_the_second_time(short_tmp):
     async def body():
         async with Rig(short_tmp) as rig:
