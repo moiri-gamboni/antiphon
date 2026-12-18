@@ -100,7 +100,7 @@ def _after_creation(thread: ThreadState, failure: str):
         raise IpcError("delivery_rejected", f"{context}: {e}", e.error) from e
     except IpcError as e:
         raise IpcError(e.kind, f"{context}: {e}", e.raw) from e
-    except (TransportClosed, TimeoutError, DaemonUnavailable) as e:
+    except (TransportClosed, TimeoutError) as e:
         raise IpcError("daemon_unreachable", f"{context}: {e!r}") from e
     except Exception as e:
         # Preserve the IPC handler's traceback and internal error classification.
@@ -1550,8 +1550,7 @@ class Bridge:
         elif delivery.turn_id == thread.active_turn_id:
             origin = record["origin"]
         else:
-            displaced = self._displaced.get(thread.thread_id, {}).get(delivery.turn_id)
-            origin = displaced.origin if displaced else delivery.turn_id
+            origin = self._displaced[thread.thread_id][delivery.turn_id].origin
         return {"kind": delivery.kind, "turn_id": delivery.turn_id, "origin": origin,
                 "thread_id": thread.thread_id, "name": thread.name}
 
