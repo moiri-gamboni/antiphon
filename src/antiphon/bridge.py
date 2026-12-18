@@ -952,7 +952,8 @@ class Bridge:
             self._wake_waiters(thread.thread_id, "failed", f"failed: turn {active} is missing from history")
             return
         if turn["status"] == "inProgress":
-            self._activate_turn(thread, turn["id"])
+            # Resume distinguishes a running turn from one blocked on approval.
+            thread.active_turn_id = turn["id"]
             return
         if turn["status"] == "interrupted" and turn.get("completedAt") is None:
             # A turn a daemon restart took down never completes (restart-mid-turn.jsonl), where
