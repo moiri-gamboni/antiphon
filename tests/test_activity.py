@@ -118,3 +118,46 @@ def test_stop_drops_the_log(short_tmp):
             assert rig.bridge.activity.after(THREAD_ID, None)[0] == []
 
     run(body())
+
+
+@pytest.mark.parametrize("wrapped", [False, True])
+@pytest.mark.parametrize("command,expected", [
+    ("TOKEN=sentinel curl example", "$"),
+    ("TOKEN=/tmp/sentinel curl example", "$"),
+    ("echo>sentinel", "$ echo"),
+    ("cat<<<'sentinel'", "$ cat"),
+    ("printf;TOKEN=sentinel curl", "$ printf"),
+    ("<sentinel cat", "$"),
+    ("$(cat sentinel)", "$"),
+])
+def test_command_word_never_displays_shell_data(command, expected, wrapped):
+    captured = item(APPROVED, "item/started", "commandExecution")
+    if wrapped:
+        command = f'/bin/bash -lc "{command}"'
+    action = dict(captured["commandActions"][0], command=command)
+    display = line("item/started", dict(captured, commandActions=[action]))
+    assert "sentinel" not in display
+    assert display == expected
+
+
+@pytest.mark.parametrize("fixture", ["decline.jsonl", "auto-review-denied.jsonl"])
+def test_declined_command_has_no_exit_code(fixture):
+    command = item(load_fixture(fixture), "item/completed", "commandExecution")
+    assert line("item/completed", command) == "✗ declined"
+    assert line("item/completed", dict(command, status="failed")) == "✗ failed"
+
+
+def test_old_cursor_is_a_gap_after_stop_and_resume(short_tmp):
+    async def body():
+        async with Rig(short_tmp) as rig:
+            await rig.start_thread()
+            log = rig.bridge.activity
+            log.add(THREAD_ID, "old")
+            _, cursor, _ = log.after(THREAD_ID, None)
+            await rig.bridge.dispatch("stop", {"target": THREAD_ID}, HUMAN)
+            await rig.bridge.dispatch("resume", {"target": THREAD_ID}, HUMAN)
+            log.add(THREAD_ID, "new")
+            lines, _, gap = log.after(THREAD_ID, cursor)
+            assert gap and lines == ["new"]
+
+    run(body())

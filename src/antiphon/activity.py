@@ -8,19 +8,20 @@ from collections import deque
 
 
 def _executable(command: str) -> str:
-    try:
-        words = shlex.split(command)
-        if not words:
-            return ""
-        name = os.path.basename(words[0])
-        if len(words) == 3 and name in ("bash", "sh", "zsh") and words[1] in ("-c", "-lc"):
-            shell = shlex.shlex(words[2], posix=True, punctuation_chars=True)
-            shell.whitespace_split = True
-            return os.path.basename(shell.get_token() or "")
-        return name
-    except ValueError:
-        # Unbalanced shell quotes must never put the raw command in the feed.
+    # Match the entire first word before taking its base name. Even a path can
+    # be an assignment value, and shell punctuation can touch the executable.
+    word = r"\s*([a-zA-Z0-9_./+-]+)(?=$|[\s;&|<>()])"
+    first = re.match(word, command)
+    if first and os.path.basename(first[1]) in ("bash", "sh", "zsh"):
+        try:
+            words = shlex.split(command)
+        except ValueError:
+            return ""  # An unmatched quote makes the wrapper ambiguous.
+        if len(words) == 3 and words[1] in ("-c", "-lc"):
+            first = re.match(word, words[2])
+    if not first or first[1].isdigit():
         return ""
+    return os.path.basename(first[1])
 
 
 def _command(action: dict) -> str:
@@ -32,7 +33,7 @@ def _command(action: dict) -> str:
         case "search":
             return f"search {action['query']} in {action['path']}"
         case _:
-            return "$ " + _executable(action["command"])
+            return ("$ " + _executable(action["command"])).rstrip()
 
 
 def _started(item: dict) -> str | None:
@@ -58,6 +59,8 @@ def _completed(item: dict) -> str | None:
     match item["type"]:
         case "commandExecution":
             code = item["exitCode"]
+            if code is None:
+                return f"✗ {item['status']}"
             return "✓ exit 0" if code == 0 else f"✗ exit {code}"
         case "agentMessage" if item.get("phase") != "final_answer":
             return item["text"]
@@ -78,7 +81,7 @@ def line(method: str, item: dict) -> str | None:
 
 class Log:
     def __init__(self):
-        self._token = secrets.token_hex(8)
+        self._tokens: dict[str, str] = {}
         self._lines: dict[str, deque[str]] = {}
         self._sequence: dict[str, int] = {}
 
@@ -87,6 +90,9 @@ class Log:
         self._sequence[thread_id] = self._sequence.get(thread_id, 0) + 1
 
     def after(self, thread_id: str, cursor: str | None) -> tuple[list[str], str, bool]:
+        if thread_id not in self._tokens:
+            self._tokens[thread_id] = secrets.token_hex(8)
+        current = self._tokens[thread_id]
         lines = list(self._lines.get(thread_id, ()))
         end = self._sequence.get(thread_id, 0)
         start = end - len(lines)
@@ -94,12 +100,13 @@ class Log:
         if cursor is not None:
             token, _, sequence = cursor.partition("-")
             offset = int(sequence) if sequence.isdecimal() and len(sequence) <= len(str(end)) else -1
-            if token == self._token and start <= offset <= end:
+            if token == current and start <= offset <= end:
                 lines = lines[offset - start:]
             else:
                 gap = True
-        return lines, f"{self._token}-{end}", gap
+        return lines, f"{current}-{end}", gap
 
     def drop(self, thread_id: str) -> None:
+        self._tokens.pop(thread_id, None)
         self._lines.pop(thread_id, None)
         self._sequence.pop(thread_id, None)
