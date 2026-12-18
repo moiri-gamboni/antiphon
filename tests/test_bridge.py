@@ -3184,6 +3184,12 @@ def test_fresh_delivery_during_recovery_has_its_own_origin(short_tmp, window, mi
         async with Rig(short_tmp) as rig:
             await rig.start_thread(prompt="first")
             reading, release = asyncio.Event(), asyncio.Event()
+            announced = []
+
+            async def announce(thread, final):
+                announced.append(final)
+
+            rig.bridge._announce_turn_end = announce
 
             async def delayed(params):
                 rig.fake.replies[method] = reply
@@ -3212,6 +3218,10 @@ def test_fresh_delivery_during_recovery_has_its_own_origin(short_tmp, window, mi
                 assert rig.bridge.turn_end(thread)["origin"] == TURN_ID
             assert thread.active_turn_id == "next" and thread.status == "busy"
             await rig.bridge.on_turn_completed(answer("next", "second"))
+            if not missing:
+                await rig.bridge.on_turn_completed(answer(TURN_ID, "first"))
+                await asyncio.sleep(0)
+                assert announced == ["first", "second"]
             assert rig.bridge.turn_end(thread) == {"origin": "next", "status": "completed", "final": "second"}
 
     run(body())

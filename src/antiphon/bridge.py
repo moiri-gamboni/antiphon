@@ -940,7 +940,7 @@ class Bridge:
             if turn is None:
                 self._wake_waiters(thread.thread_id, "failed", f"failed: turn {active} is missing from history", displaced.pop(active))
             elif turn["status"] != "inProgress":
-                self._record_turn_end(thread, turn)
+                self._record_recovered_end(thread, turn)
             return
         if active is None:
             if not turns:
@@ -967,11 +967,14 @@ class Bridge:
             if await self._carry_on(thread):
                 return
             turn = {**turn, "error": {"message": RESTART_INTERRUPTED}}
-        self._recovered_turns.add(turn["id"])
-        self._record_turn_end(thread, turn)
+        self._record_recovered_end(thread, turn)
         if turns[0]["status"] == "inProgress":
             # Another turn has started since, so the thread is busy although that one is over.
             self._activate_turn(thread, turns[0]["id"])
+
+    def _record_recovered_end(self, thread: ThreadState, turn: dict) -> None:
+        self._recovered_turns.add(turn["id"])
+        self._record_turn_end(thread, turn)
 
     async def _carry_on(self, thread: ThreadState) -> bool:
         """Have a thread antiphon started take up the turn a daemon restart cut off; True when
