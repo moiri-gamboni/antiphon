@@ -995,10 +995,12 @@ class Bridge:
             log.warning("turn %s on %s is missing from history", active, thread.name)
             self._clear_active(thread)
             self.state.turn_ends.pop(thread.thread_id, None)
-            thread.outcome = thread.final = None
+            thread.outcome = "failed"
+            thread.final = f"failed: turn {active} is missing from history"
             self.save()
             self._wake_feed(thread.thread_id)
-            self._wake_waiters(thread.thread_id, "failed", f"failed: turn {active} is missing from history")
+            self._wake_waiters(thread.thread_id, thread.outcome, thread.final)
+            self._spawn(self._announce_turn_end(thread, thread.final), "antiphon-turn-end")
             return
         if turn["status"] == "inProgress":
             # Resume distinguishes a running turn from one blocked on approval.

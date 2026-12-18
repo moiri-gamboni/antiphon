@@ -222,6 +222,26 @@ def test_turn_completed_reports_the_final_answer_to_the_spawner_then_the_idle_no
     assert notice["orig_msg_id"] == CAPTURED_NOTIFY["msg_id"]
 
 
+def test_missing_turn_fails_a_later_wait_and_reports_to_the_spawner(short_tmp, monkeypatch, capsys):
+    async def body():
+        async with Rig(short_tmp) as rig:
+            started = await rig.start_thread(prompt="go")
+            rig.send_to_child(CAPTURED_NOTIFY)
+            await rig.subscribed_by_the_session()
+            rig.fake.replies["thread/turns/list"]["result"]["data"] = []
+            await rig.fake.drop()
+            await until(lambda: rig.bridge.state.threads[THREAD_ID].active_turn_id is None)
+            code = await cli_in_thread(rig, monkeypatch, "wait", THREAD_ID)
+            assert code == 6
+            failure = f"failed: turn {started['turn_id']} is missing from history"
+            assert capsys.readouterr().out.strip() == failure
+            report, notice = await rig.frames(2)
+            assert failure in report["message"]["content"]
+            assert notice["action"] == "peer_idle_notice" and notice["detail"] == failure
+
+    run(body())
+
+
 def test_a_final_answer_over_64_kib_reaches_the_spawner_whole(short_tmp):
     big = "A" * 100_000  # past the 64 KiB default line limit of the IPC and child pipes
 
