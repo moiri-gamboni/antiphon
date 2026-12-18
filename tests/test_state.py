@@ -75,3 +75,15 @@ def test_ensure_home_creates_the_private_directory_tree(monkeypatch, tmp_path):
     assert home == tmp_path / "h"
     assert (home / "log").is_dir()
     assert os.stat(home).st_mode & 0o777 == 0o700
+
+
+def test_state_file_without_turn_ends_loads(tmp_path):
+    path = tmp_path / "state.json"
+    path.write_text(json.dumps({"v": 1, "threads": {}, "stopped": {}, "degraded": []}))
+    state = State.load(path)
+    assert state.turn_ends == {}
+    thread = full_thread()
+    state.threads[thread.thread_id] = thread
+    state.turn_ends[thread.thread_id] = {"origin": thread.active_turn_id, "ended_turn": "last", "ended_origin": "first"}
+    state.save(path)
+    assert State.load(path) == state

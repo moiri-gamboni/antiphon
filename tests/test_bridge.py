@@ -956,12 +956,13 @@ def test_queued_messages_run_in_order_one_turn_each_after_the_running_one(short_
     async def body():
         async with Rig(short_tmp) as rig:
             await rig.start_thread()
+            rig.fake.replies["turn/start"] = [start_turn_reply(str(i)) for i in range(3)]
             kinds = [(await rig.bridge.dispatch("send", {"target": "helper", "text": text, "queue": True}, HUMAN))["kind"]
                      for text in ("first", "second", "third")]
             waiting = (await rig.bridge.dispatch("status", {"target": "helper"}, HUMAN))["queued"], turn_texts(rig)
-            for count in (2, 3):
-                await rig.fake.notify("turn/completed", for_thread(COMPLETED_NOTICE))
-                await until(lambda: len(turn_texts(rig)) == count)
+            for i in range(2):
+                await rig.fake.notify("turn/completed", completion(str(i)))
+                await until(lambda: len(turn_texts(rig)) == i + 2)
             return kinds, waiting, rig.fake.received("turn/start")
 
     kinds, waiting, turns = run(body())
@@ -1052,6 +1053,7 @@ def test_queued_messages_go_out_one_at_a_time_after_a_turn_that_ended_unseen(sho
         async with Rig(short_tmp) as rig:
             await _busy_with_queue(rig, "second", "third")
             rig.fake.replies["thread/turns/list"] = turns_list(ended)
+            rig.fake.replies["turn/start"] = start_turn_reply("second")
             await rig.fake.drop()
             await until(lambda: len(turn_texts(rig)) >= 2)
             await rig.bridge.reconcile()
@@ -2730,4 +2732,176 @@ def test_spawner_return_resets_the_retirement_grace_period(short_tmp):
                 assert THREAD_ID not in rig.bridge.state.threads
             finally:
                 claude.close()
+    run(body())
+
+
+def completion(turn_id):
+    notice = for_thread(COMPLETED_NOTICE)
+    notice["turn"]["id"] = turn_id
+    return notice
+
+
+def start_turn_reply(turn_id):
+    return {"result": {"turn": {**TURN_STARTED["turn"], "id": turn_id}}}
+
+
+def test_turn_end_names_the_turn_the_caller_was_given(short_tmp):
+    async def body():
+        async with Rig(short_tmp) as rig:
+            await rig.start_thread()
+            sent = await rig.bridge.dispatch("send", {"target": "helper", "text": "go"}, HUMAN)
+            thread = rig.bridge.state.threads[THREAD_ID]
+            assert rig.bridge.turn_end(thread) is None
+            await rig.bridge.on_turn_completed(completion(TURN_ID))
+            assert rig.bridge.turn_end(thread) == {"origin": sent["turn_id"], "status": "completed", "final": thread.final}
+            assert sent["origin"] == TURN_ID
+            await rig.bridge.dispatch("stop", {"target": THREAD_ID}, HUMAN)
+            assert THREAD_ID not in rig.bridge.state.turn_ends
+
+    run(body())
+
+
+async def carried_turn(rig):
+    rig.fake.replies["turn/start"] = [start_turn_reply(TURN_ID), start_turn_reply("continued")]
+    await rig.start_thread()
+    sent = await rig.bridge.dispatch("send", {"target": "helper", "text": "go"}, HUMAN)
+    rig.fake.replies["thread/turns/list"] = restarted_mid_turn()
+    await rig.fake.drop()
+    thread = rig.bridge.state.threads[THREAD_ID]
+    await until(lambda: thread.active_turn_id == "continued")
+    return thread, sent["turn_id"]
+
+
+def test_carry_on_keeps_the_origin(short_tmp):
+    async def body():
+        async with Rig(short_tmp) as rig:
+            thread, original = await carried_turn(rig)
+            await rig.bridge.on_turn_completed(completion("continued"))
+            assert rig.bridge.turn_end(thread)["origin"] == original
+
+    run(body())
+
+
+def test_steer_after_carry_on_keeps_the_origin(short_tmp):
+    async def body():
+        async with Rig(short_tmp) as rig:
+            thread, original = await carried_turn(rig)
+            rig.fake.replies["thread/turns/list"] = turns_list({**TURN_STARTED["turn"], "id": "continued"})
+            rig.fake.replies["turn/steer"] = {"result": {"turnId": "continued"}}
+            sent = await rig.bridge.dispatch("send", {"target": "helper", "text": "also this"}, HUMAN)
+            assert sent["kind"] == "steered" and sent["turn_id"] == "continued"
+            assert sent["origin"] == original
+            await rig.bridge.on_turn_completed(completion("continued"))
+            assert rig.bridge.turn_end(thread)["origin"] == original
+
+    run(body())
+
+
+def test_a_follow_up_turn_replaces_the_ended_record(short_tmp):
+    async def body():
+        async with Rig(short_tmp) as rig:
+            await rig.start_thread()
+            thread = rig.bridge.state.threads[THREAD_ID]
+            await rig.bridge.on_turn_completed(completion("previous"))
+            await rig.bridge.dispatch("send", {"target": "helper", "text": "more"}, HUMAN)
+            assert rig.bridge.turn_end(thread)["origin"] == "previous"
+            await rig.bridge.on_turn_completed(completion(TURN_ID))
+            assert rig.bridge.turn_end(thread)["origin"] == TURN_ID
+
+    run(body())
+
+
+def test_turn_end_is_recorded_once_when_live_arrives_during_recovery(short_tmp):
+    async def body():
+        async with Rig(short_tmp) as rig:
+            await rig.start_thread()
+            await rig.bridge.dispatch("send", {"target": "helper", "text": "go"}, HUMAN)
+            thread = rig.bridge.state.threads[THREAD_ID]
+            announced = []
+
+            async def announce(thread, final):
+                announced.append(final)
+
+            async def list_turns(params):
+                await rig.bridge.on_turn_completed(completion(TURN_ID))
+                return turns_list({**COMPLETED_TURN, "id": TURN_ID})
+
+            rig.bridge._announce_turn_end = announce
+            rig.fake.replies["thread/turns/list"] = list_turns
+            waiting = asyncio.create_task(rig.bridge.dispatch("wait", {"target": THREAD_ID}, HUMAN))
+            await rig.bridge._recover_turn(rig.bridge.daemon, thread)
+            answer = await asyncio.wait_for(waiting, 1)
+            assert announced == [answer["final"]]
+            assert thread.final == answer["final"]
+
+    run(body())
+
+
+def test_recovery_runs_for_an_idle_thread_with_an_active_turn(short_tmp):
+    async def body():
+        async with Rig(short_tmp) as rig:
+            await rig.start_thread()
+            thread = rig.bridge.state.threads[THREAD_ID]
+            thread.active_turn_id = COMPLETED_TURN["id"]
+            await rig.bridge._subscribe(rig.bridge.daemon, thread, cold=False)
+            assert thread.active_turn_id is None
+            assert rig.bridge.turn_end(thread) == {"origin": COMPLETED_TURN["id"], "status": "completed", "final": "BLOCKED"}
+
+    run(body())
+
+
+@pytest.mark.parametrize("collision", ["thread", "session"])
+def test_a_full_thread_id_wins_over_a_name(short_tmp, collision):
+    from antiphon.state import SessionState
+
+    async def body():
+        async with Rig(short_tmp) as rig:
+            await rig.start_thread()
+            rig.fake.replies["thread/start"] = second_thread_reply()
+            await rig.start_thread(name="child", caller=CODEX_ME)
+            if collision == "thread":
+                await rig.bridge.dispatch("name", {"target": "helper", "new": OTHER_ID}, HUMAN)
+            else:
+                rig.bridge.state.sessions["session"] = SessionState("session", OTHER_ID, "/work", "human")
+            target = {"target": OTHER_ID}
+            assert (await rig.bridge.dispatch("status", target, HUMAN))["thread_id"] == OTHER_ID
+            assert (await rig.bridge.dispatch("wait", target, HUMAN))["thread_id"] == OTHER_ID
+            sent = await rig.bridge.dispatch("send", {**target, "text": "go", "queue": True}, CODEX_ME)
+            assert sent["thread_id"] == OTHER_ID
+            assert await rig.bridge.dispatch("interrupt", target, CODEX_ME) == {"turn_id": TURN_ID}
+            await rig.bridge.dispatch("stop", target, CODEX_ME)
+            assert set(rig.bridge.state.threads) == {THREAD_ID}
+
+    run(body())
+
+
+def test_send_reply_after_completion_does_not_reopen_the_turn(short_tmp):
+    async def body():
+        async with Rig(short_tmp) as rig:
+            await rig.start_thread()
+
+            async def fast_turn(params):
+                await rig.bridge.on_turn_completed(completion(TURN_ID))
+                return start_turn_reply(TURN_ID)
+
+            rig.fake.replies["turn/start"] = fast_turn
+            sent = await rig.bridge.dispatch("send", {"target": "helper", "text": "go"}, HUMAN)
+            thread = rig.bridge.state.threads[THREAD_ID]
+            assert thread.active_turn_id is None and thread.status == "idle"
+            assert rig.bridge.turn_end(thread)["origin"] == sent["origin"] == TURN_ID
+
+    run(body())
+
+
+def test_reconcile_recovers_an_unloaded_thread_with_an_active_turn(short_tmp):
+    async def body():
+        async with Rig(short_tmp) as rig:
+            await rig.start_thread()
+            thread = rig.bridge.state.threads[THREAD_ID]
+            thread.active_turn_id = COMPLETED_TURN["id"]
+            await rig.bridge.on_thread_closed({"threadId": THREAD_ID})
+            await rig.bridge.reconcile()
+            assert thread.active_turn_id is None
+            assert rig.bridge.turn_end(thread)["origin"] == COMPLETED_TURN["id"]
+
     run(body())

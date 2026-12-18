@@ -506,7 +506,8 @@ class Bridge:
                     log.exception("the daemon session ended unexpectedly; reconnecting")
                 finally:
                     self.daemon = None
-                    self._cut_off.update(t.thread_id for t in self.state.threads.values() if t.status in ("busy", "approval"))
+                    self._cut_off.update(t.thread_id for t in self.state.threads.values()
+                                         if t.active_turn_id or t.status in ("busy", "approval"))
                     await d.close()
                 continue
             await asyncio.sleep(delay)
@@ -595,12 +596,32 @@ class Bridge:
     async def on_item_completed(self, params) -> None:
         self._record_item("item/completed", params)
 
+    def _turn_record(self, thread: ThreadState) -> dict:
+        return self.state.turn_ends.setdefault(thread.thread_id, {
+            "origin": thread.active_turn_id, "ended_turn": None, "ended_origin": None,
+        })
+
+    def turn_end(self, thread: ThreadState) -> dict | None:
+        record = self.state.turn_ends.get(thread.thread_id)
+        if not record or record["ended_turn"] is None:
+            return None
+        return {"origin": record["ended_origin"], "status": thread.outcome, "final": thread.final}
+
+    def _activate_turn(self, thread: ThreadState, turn_id: str) -> None:
+        record = self._turn_record(thread)
+        if record["ended_turn"] == turn_id:
+            return  # a fast turn can finish before the delivery reply arrives
+        # A carry-on replaces the daemon's turn without ending the caller's work.
+        if not record["origin"] or (thread.active_turn_id != turn_id and thread.thread_id not in self._cut_off):
+            record["origin"] = turn_id
+        thread.active_turn_id = turn_id
+        self._set_status(thread, "busy")
+
     async def on_turn_started(self, params) -> None:
         thread = self.state.threads.get(params["threadId"])
         if thread is None:
             return
-        thread.active_turn_id = params["turn"]["id"]
-        self._set_status(thread, "busy")
+        self._activate_turn(thread, params["turn"]["id"])
         self.save()
 
     async def on_turn_completed(self, params) -> None:
@@ -615,7 +636,11 @@ class Bridge:
 
     def _record_turn_end(self, thread: ThreadState, turn: dict) -> None:
         """Record a finished turn's outcome, wake the waiters, and announce it."""
+        record = self._turn_record(thread)
+        if record["ended_turn"] == turn["id"]:
+            return
         status, final = _outcome(turn)
+        record.update(ended_turn=turn["id"], ended_origin=record["origin"] or turn["id"], origin=None)
         self._carried_on.discard(thread.thread_id)
         self._cut_off.discard(thread.thread_id)
         thread.outcome = status
@@ -816,7 +841,7 @@ class Bridge:
             await self._adopt(d, unknown)
         # Subscribing after the adoption so a thread found in this pass is live in it too.
         for thread in list(self.state.threads.values()):
-            if self.subscribed.get(thread.thread_id) != d.epoch and thread.status != "unloaded":
+            if self.subscribed.get(thread.thread_id) != d.epoch and (thread.status != "unloaded" or thread.active_turn_id):
                 await self._subscribe(d, thread, cold=thread.thread_id not in loaded)
             if thread.child_pid is None:
                 await self.ensure_peer(thread)
@@ -830,7 +855,7 @@ class Bridge:
         shows its own approval prompt. The bridge listens and never answers for it, so the
         prompt stays the human's to decide. A `cold` thread, one the daemon does not have
         loaded, is rebuilt by this resume and gets its instructions back with it."""
-        was_busy = thread.status in ("busy", "approval")
+        was_busy = thread.active_turn_id is not None or thread.status in ("busy", "approval")
         try:
             result = await d.thread_resume(thread.thread_id, thread.instructions if cold else None)
         except DaemonError as e:
@@ -857,8 +882,9 @@ class Bridge:
     async def _recover_turn(self, d: Daemon, thread: ThreadState) -> None:
         """What became of the turn that was running when the bridge last saw this thread:
         it may have ended while the bridge or the daemon was away, unseen."""
+        active = thread.active_turn_id
         turns = (await d.request("thread/turns/list", {"threadId": thread.thread_id, "limit": RECOVERED_TURNS, "sortDirection": "desc"}))["data"]
-        if not turns:
+        if not turns or thread.active_turn_id != active:
             return
         # A message queued on the thread may have started a turn since. The daemon can list that
         # one as "interrupted" in the moment before it runs (restart-with-queue.jsonl), so the
@@ -878,8 +904,7 @@ class Bridge:
         self._record_turn_end(thread, turn)
         if turns[0]["status"] == "inProgress":
             # Another turn has started since, so the thread is busy although that one is over.
-            thread.active_turn_id = turns[0]["id"]
-            self._set_status(thread, "busy")
+            self._activate_turn(thread, turns[0]["id"])
 
     async def _carry_on(self, thread: ThreadState) -> bool:
         """Have a thread antiphon started take up the turn a daemon restart cut off; True when
@@ -972,6 +997,7 @@ class Bridge:
         for text in thread.queued:
             log.warning("%s went away with a message still queued: %.200s", thread.name, text)
         self.state.threads.pop(thread.thread_id, None)
+        self.state.turn_ends.pop(thread.thread_id, None)
         self.activity.drop(thread.thread_id)
         self._wake_feed(thread.thread_id)
         await self._child_exited(thread)
@@ -1163,8 +1189,7 @@ class Bridge:
         delivery = await deliver(d, thread.thread_id, text, self._sandbox_policy(thread), effort, thread.instructions)
         if delivery.kind == "started":
             thread.effort_sent = True
-        thread.active_turn_id = delivery.turn_id
-        self._set_status(thread, "busy")
+        self._activate_turn(thread, delivery.turn_id)
         self.save()
         return delivery
 
@@ -1176,7 +1201,9 @@ class Bridge:
         return names
 
     def resolve(self, target: str) -> ThreadState:
-        """The hosted thread a caller means: exact name, else a unique thread-id prefix."""
+        """A full id wins over a name, which wins over a unique id prefix."""
+        if target in self.state.threads:
+            return self.state.threads[target]
         by_name = [t for t in self.state.threads.values() if t.name == target]
         if len(by_name) == 1:
             return by_name[0]
@@ -1195,6 +1222,8 @@ class Bridge:
 
     def started_session(self, target: str) -> SessionState | None:
         """The Claude Code session antiphon started that a caller means, by name or id."""
+        if target in self.state.threads:
+            return None
         by_name = [s for s in self.state.sessions.values() if s.name == target]
         if len(by_name) == 1:
             return by_name[0]
@@ -1364,7 +1393,10 @@ class Bridge:
             delivery = await self._deliver_into(thread, text)
         except DaemonError as e:
             raise IpcError("delivery_rejected", f"{e.method}: {e.error.get('message')}", e.error) from e
-        return {"kind": delivery.kind, "turn_id": delivery.turn_id, "thread_id": thread.thread_id, "name": thread.name}
+        record = self._turn_record(thread)
+        origin = record["ended_origin"] if delivery.turn_id == record["ended_turn"] else record["origin"]
+        return {"kind": delivery.kind, "turn_id": delivery.turn_id, "origin": origin,
+                "thread_id": thread.thread_id, "name": thread.name}
 
     async def op_interrupt(self, args: dict, caller: Caller) -> dict:
         if self.started_session(args["target"]) is not None:
@@ -1533,7 +1565,7 @@ class Bridge:
         self._require_known_codex_caller(caller)
         target = args["target"]
         d = await self._require_daemon()
-        thread_id = self._stopped_id(target) or target
+        thread_id = target if target in self.state.threads else self._stopped_id(target) or target
         async with self._reconcile_lock:
             if thread_id in self.state.threads:
                 thread = self.state.threads[thread_id]
