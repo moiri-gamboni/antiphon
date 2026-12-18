@@ -281,6 +281,41 @@ Two entries of `~/.codex/session_index.jsonl`, with ids and names replaced by th
 
 The stdin of a `PermissionRequest` command hook in a `claude --bg` session (Claude Code 2.1.347, permission mode `default`), with the paths replaced. There is no `tool_use_id`. Answered with `{"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": {"behavior": "allow"}}}` the call runs; with `"deny"` and a `message` it does not, and the message reaches the session. In auto mode the event did not fire for the same calls, since auto mode allowed them itself.
 
+### `item-shapes.jsonl`
+
+Captured with `codex-cli 0.179.0` on `gpt-6.3-astra`. This and `reasoning-summary.jsonl` use `capture_daemon.py`'s `Client` directly. The invocations below use the driver's shorthand, with the full prompts in the `turn/start` lines. In both runs the client took the thread id from the `thread/start` reply, waited for that turn's completion and unsubscribed in a `finally` block.
+
+As in the 0.177.4 captures, numbered placeholders replace UUIDs. The files keep the requests and replies through unsubscribe, thread and turn lifecycle notifications, item starts and completions, and reasoning deltas. Both end with `thread/closed`. A separate `thread/loaded/list` check confirmed each id was gone.
+
+```
+capture_daemon.py --listen 3 \
+  thread/start '{"cwd":"~/antiphon-capture","ephemeral":true,"approvalPolicy":"never","sandbox":"workspace-write","config":{"model_reasoning_summary":"detailed","web_search":"live","thread_unload_delay_secs":0}}' \
+  turn/start '{"threadId":"$THREAD","input":[{"type":"text","text":"<patch, run four commands, remove the file by patch, search the Codex config reference via MCP and native web search, solve a counting puzzle>"}]}' \
+  @await turn/completed 240 thread/unsubscribe '{"threadId":"$THREAD"}'
+```
+
+What it pins in `params.item` at `item/started` and `item/completed`:
+
+- Each entry in `fileChange`'s `changes` array has `path`, `kind` and `diff` on both notifications. The two patches have `kind.type` of `add` and `delete`.
+- Each `commandExecution` action in `commandActions[]` has `type` and `command`. The `cat` action is `read` with `name` and an absolute `path`, `ls .git/objects` is `listFiles` with `path: "objects"`, `rg` is `search` with `query` and `path`, and `printf` is `unknown` with no other fields.
+- `mcpToolCall` has `server: "exa"` and `tool: "web_search_exa"` on both notifications.
+- `webSearch` starts with `query: ""` and `action: null`. At completion `query` holds the search string and `action` has `type: "search"`, the same `query` and `queries: null`.
+
+This turn emitted no `reasoning` item with `model_reasoning_summary` set to `detailed`.
+
+### `reasoning-summary.jsonl`
+
+Captured with `codex-cli 0.179.0` on `gpt-5.6-terra`, with the summary setting on `thread/start` alone.
+
+```
+capture_daemon.py --listen 3 \
+  thread/start '{"model":"gpt-5.6-terra","cwd":"~/antiphon-capture","ephemeral":true,"approvalPolicy":"never","sandbox":"workspace-write","config":{"model_reasoning_summary":"detailed","web_search":"disabled","thread_unload_delay_secs":0}}' \
+  turn/start '{"threadId":"$THREAD","input":[{"type":"text","text":"<count binary strings with a cyclic adjacency constraint and check shorter periods without tools>"}]}' \
+  @await turn/completed 240 thread/unsubscribe '{"threadId":"$THREAD"}'
+```
+
+What it pins: the `reasoning` item starts with `summary: []`. An `item/reasoning/summaryTextDelta` with `summaryIndex: 0` carries a Markdown string. At `item/completed`, `summary` is an array containing that string and `content` is still empty.
+
 ## Not yet captured
 
 - `mac/`: registry record, process-start line and socket directory from a macOS Claude Code install (optional).

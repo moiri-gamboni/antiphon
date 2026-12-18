@@ -20,6 +20,10 @@ log = logging.getLogger(__name__)
 
 PROTOCOL_VERSION = 1
 
+# The CLI allows extra time beyond this budget for the bridge to identify a
+# thread whose prompt could not be delivered.
+PROMPT_START_TIMEOUT = 30.0
+
 # A final answer or a long brief can exceed asyncio's 64 KiB default line limit.
 LINE_LIMIT = 16 * 1024 * 1024
 

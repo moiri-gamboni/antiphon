@@ -115,6 +115,7 @@ class State:
     # again; kept until the thread is resumed or the daemon reports it deleted.
     stopped_instructions: dict[str, str] = field(default_factory=dict)
     degraded: list[str] = field(default_factory=list)
+    turn_ends: dict[str, dict] = field(default_factory=dict)
 
     @classmethod
     def load(cls, path: Path | str) -> State:
@@ -128,7 +129,8 @@ class State:
             threads[thread_id] = ThreadState(**raw, sub_agents=sub_agents)
         sessions = {k: SessionState(**v) for k, v in data.get("sessions", {}).items()}
         return cls(threads=threads, sessions=sessions, stopped=data["stopped"],
-                   stopped_instructions=data.get("stopped_instructions", {}), degraded=data["degraded"])
+                   stopped_instructions=data.get("stopped_instructions", {}), degraded=data["degraded"],
+                   turn_ends=data.get("turn_ends", {}))
 
     def save(self, path: Path | str) -> None:
         path = Path(path)
@@ -139,6 +141,7 @@ class State:
             "stopped": self.stopped,
             "stopped_instructions": self.stopped_instructions,
             "degraded": self.degraded,
+            "turn_ends": self.turn_ends,
         }
         # Written whole then renamed, so a crash mid-write leaves the previous file intact.
         tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")

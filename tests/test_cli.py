@@ -36,6 +36,8 @@ COMPLETED_NOTICE = [n for n in HOOK_ORDER.notifications("turn/completed") if n["
 def for_thread(params: dict, thread_id: str = THREAD_ID) -> dict:
     params = copy.deepcopy(params)
     params["threadId"] = thread_id
+    if "turn" in params:
+        params["turn"]["id"] = TURN_ID
     return params
 
 
@@ -178,10 +180,23 @@ def test_bridge_reconnects_after_the_daemon_drops_the_connection(rig, capsys):
 # --- start, send, wait ------------------------------------------------------------
 
 
-def test_start_with_a_prompt_creates_the_thread_then_sends(rig, capsys):
-    code, out, err = rig.run("start", "-n", "helper", "-C", str(rig.tmp), "--", "reply with one word", capsys=capsys)
+@pytest.mark.parametrize("wait", [False, True])
+def test_start_with_a_prompt_creates_the_thread_then_sends(rig, capsys, wait):
+    flags = []
+    if wait:
+        flags = ["--wait", "--timeout", "3"]
+
+        def finish():
+            rig.daemon.wait_request("turn/start")
+            rig.daemon.notify("turn/completed", for_thread(COMPLETED_NOTICE))
+
+        worker = threading.Thread(target=finish)
+        worker.start()
+    code, out, err = rig.run("start", "-n", "helper", "-C", str(rig.tmp), *flags, "--", "reply with one word", capsys=capsys)
+    if wait:
+        worker.join()
     assert code == 0
-    assert out == f"started helper ({THREAD_ID}) in {rig.tmp}\nstarted turn {TURN_ID} on helper\n"
+    assert out == f"started helper ({THREAD_ID}) in {rig.tmp}\nstarted turn {TURN_ID} on helper\n" + ("DONE\n" if wait else "")
     methods = [r["method"] for r in rig.daemon.requests if r["method"] != "initialize"]
     assert methods.index("thread/start") < methods.index("turn/start")
     assert rig.daemon.received("turn/start")[0]["params"]["input"] == [{"type": "text", "text": "reply with one word"}]
@@ -877,3 +892,213 @@ def test_a_verbs_help_opens_with_what_the_verb_does(argv, capsys):
     out = capsys.readouterr().out
     listed = {"send": "steer a busy thread", "install": "register a Claude Code hook script"}[argv[-1]]
     assert listed in out.split("positional arguments:", 1)[0]
+
+
+def test_start_with_a_prompt_is_one_request(rig, monkeypatch):
+    client = cli.connect(cli.ensure_home())
+    calls = []
+    call = client.call
+
+    def record(op, *args, **kwargs):
+        reply = call(op, *args, **kwargs)
+        calls.append((op, reply))
+        return reply
+
+    monkeypatch.setattr(client, "call", record)
+    args = cli.build_parser().parse_args(["start", "-n", "helper", "-C", str(rig.tmp), "--", "go"])
+    assert cli.verb_start(args, client) == 0
+    [(op, reply)] = calls
+    assert op == "start" and reply["turn_id"] == TURN_ID
+    assert call("status", {"target": THREAD_ID})["active_turn_id"] == TURN_ID
+
+
+def test_start_json_prints_one_object(rig, capsys):
+    code, out, err = rig.run("start", "-n", "helper", "-C", str(rig.tmp), "--json", "--", "go", capsys=capsys)
+    assert code == 0
+    assert json.loads(out) == {"name": "helper", "cwd": str(rig.tmp), "thread_id": THREAD_ID, "turn_id": TURN_ID}
+
+
+def test_start_json_without_a_brief_has_no_turn(rig, capsys):
+    code, out, err = rig.run("start", "-n", "helper", "-C", str(rig.tmp), "--json", capsys=capsys)
+    assert code == 0
+    assert json.loads(out) == {"name": "helper", "cwd": str(rig.tmp), "thread_id": THREAD_ID}
+    assert not rig.daemon.received("turn/start")
+
+
+def test_send_json_prints_one_object(rig, capsys):
+    assert rig.run("start", "-n", "helper", "-C", str(rig.tmp), capsys=capsys)[0] == 0
+    code, out, err = rig.run("send", THREAD_ID, "--json", "--", "go", capsys=capsys)
+    assert code == 0
+    assert json.loads(out) == {"name": "helper", "kind": "started", "thread_id": THREAD_ID,
+                               "turn_id": TURN_ID, "origin": TURN_ID}
+
+
+@pytest.mark.parametrize("verb,flag", [
+    ("start", "--wait"), ("start", "--visible"), ("start", "--claude"),
+    ("send", "--wait"), ("send", "--queue"),
+])
+def test_json_conflicts_are_refused_before_connecting(tmp_path, capsys, monkeypatch, verb, flag):
+    def unavailable(home):
+        raise ipc.BridgeUnreachable("no bridge")
+
+    monkeypatch.setenv("ANTIPHON_HOME", str(tmp_path))
+    monkeypatch.setattr(cli, "connect", unavailable)
+    target = ["helper"] if verb == "send" else []
+    assert cli.main([verb, *target, "--json", flag, "--", "go"]) == 2
+    out, err = capsys.readouterr()
+    assert "--json" in err and flag in err
+    assert not out
+
+
+def test_feed_prints_one_object_and_accepts_a_cursor(rig, capsys):
+    assert rig.run("start", "-n", "helper", "-C", str(rig.tmp), capsys=capsys)[0] == 0
+    capture = load_fixture("auto-review-approved.jsonl")
+    command = next(p for p in capture.notifications("item/started") if p["item"]["type"] == "commandExecution")
+    rig.daemon.notify("item/started", for_thread(command))
+    code, out, err = rig.run("feed", "helper", "--wait", "1", capsys=capsys)
+    assert code == 0
+    first = json.loads(out)
+    assert first["lines"] == ["$ touch"]
+    assert first["tokens"] is None
+    rig.daemon.notify("thread/tokenUsage/updated", for_thread(capture.notifications("thread/tokenUsage/updated")[1]))
+    message = capture.notifications("item/started")[1]
+    rig.daemon.notify("item/started", for_thread(message))
+    code, out, err = rig.run("feed", THREAD_ID, "--after", first["cursor"], "--wait", "1", capsys=capsys)
+    assert code == 0
+    second = json.loads(out)
+    assert second["lines"] == ["thinking"]
+    assert second["tokens"] == {"input": 14031, "output": 245}
+
+
+def test_feed_makes_one_attempt_when_the_bridge_is_gone(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("ANTIPHON_HOME", str(tmp_path))
+    calls = []
+
+    def lost(path, op, args, timeout):
+        calls.append(op)
+        raise ipc.BridgeUnreachable("gone")
+
+    monkeypatch.setattr(ipc, "call_raw", lost)
+    monkeypatch.setattr(cli, "spawn_bridge", lambda home: pytest.fail("unexpected bridge start"))
+    assert cli.main(["feed", "helper"]) == 1
+    assert calls == ["feed"]
+    assert "gone" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("seconds", ["-1", "nan", "inf"])
+def test_feed_refuses_an_invalid_wait(tmp_path, seconds, capsys):
+    args = cli.build_parser().parse_args(["feed", "helper", "--wait", seconds])
+    assert cli.verb_feed(args, RecordingClient(tmp_path)) == 2
+    assert "--wait" in capsys.readouterr().err
+
+
+def test_start_with_a_prompt_reports_an_old_bridge_that_ignored_it(tmp_path, capsys):
+    client = RecordingClient(tmp_path, start={"name": "helper", "thread_id": THREAD_ID, "cwd": "/work"})
+    args = cli.build_parser().parse_args(["start", "--json", "--", "go"])
+    assert cli.verb_start(args, client) == 2
+    out, err = capsys.readouterr()
+    assert not out and "helper" in err and THREAD_ID in err and "restart" in err
+    assert len(client.calls) == 1
+
+
+def test_start_wait_ignores_an_unrelated_completion(rig, capsys):
+    def finish():
+        rig.daemon.wait_request("turn/start")
+        unrelated = for_thread(COMPLETED_NOTICE)
+        unrelated["turn"]["id"] = "previous"
+        unrelated["turn"]["items"][-1]["text"] = "wrong answer"
+        rig.daemon.notify("turn/completed", unrelated)
+
+    worker = threading.Thread(target=finish)
+    worker.start()
+    code, out, err = rig.run("start", "-n", "helper", "-C", str(rig.tmp), "--wait", "--timeout", "0.2",
+                             "--", "go", capsys=capsys)
+    worker.join()
+    assert code == 4 and "wrong answer" not in out
+
+
+@pytest.mark.parametrize("kind", ["started", "steered"])
+def test_json_send_refuses_a_direct_reply_without_origin(tmp_path, capsys, kind):
+    reply = {"kind": kind, "turn_id": TURN_ID, "thread_id": THREAD_ID, "name": "helper"}
+    client = RecordingClient(tmp_path, send=reply)
+    args = cli.build_parser().parse_args(["send", THREAD_ID, "--json", "--", "more"])
+    assert cli.verb_send(args, client) != 0
+    out, err = capsys.readouterr()
+    assert not out and "restart" in err and "may already have been delivered" in err
+    assert THREAD_ID in err and TURN_ID in err and len(client.calls) == 1
+
+
+def test_json_send_accepts_a_labelled_peer_reply(tmp_path, capsys):
+    reply = {"kind": "sent", "name": "helper", "msg_id": "message"}
+    args = cli.build_parser().parse_args(["send", "helper", "--json", "--", "more"])
+    assert cli.verb_send(args, RecordingClient(tmp_path, send=reply)) == 0
+    assert json.loads(capsys.readouterr().out) == reply
+
+
+def test_visible_start_reports_the_turn_before_a_failed_attach(tmp_path, capsys, monkeypatch):
+    client = RecordingClient(tmp_path, start={"name": "helper", "thread_id": THREAD_ID,
+                                              "turn_id": TURN_ID, "cwd": "/work"})
+
+    def failed_attach(*args):
+        assert TURN_ID in capsys.readouterr().out
+        return 2
+
+    monkeypatch.setattr(cli, "_attach", failed_attach)
+    args = cli.build_parser().parse_args(["start", "--visible", "--", "go"])
+    assert cli.verb_start(args, client) == 2
+
+
+@pytest.mark.parametrize("failure", ["spawn", "missing_id"])
+def test_start_reports_a_stoppable_thread_after_setup_failure(short_tmp, capsys, monkeypatch, failure):
+    from antiphon.bridge import PeerChild
+    from test_bridge import Rig
+
+    async def fail_spawn(child):
+        raise OSError("cannot open peer log")
+
+    async def body():
+        async with Rig(short_tmp) as rig:
+            monkeypatch.setenv("ANTIPHON_HOME", str(rig.home))
+            if failure == "spawn":
+                monkeypatch.setattr(PeerChild, "spawn", fail_spawn)
+                session = FakeClaude(rig.sessions_dir, short_tmp / "socks")
+            else:
+                # Corrupt the captured reply to exercise a missing required field.
+                reply = copy.deepcopy(TURN_STARTED)
+                del reply["turn"]["id"]
+                rig.fake.replies["turn/start"] = {"result": reply}
+            try:
+                code = await asyncio.to_thread(cli.main, ["start", "-n", "helper", "--json", "--", "go"])
+                out, err = capsys.readouterr()
+                assert code == 1 and not out
+                assert THREAD_ID in err and "helper" in err
+                assert await asyncio.to_thread(cli.main, ["stop", THREAD_ID]) == 0
+                assert THREAD_ID not in rig.bridge.state.threads
+            finally:
+                if failure == "spawn":
+                    session.close()
+
+    asyncio.run(body())
+
+
+def test_stalled_prompt_delivery_reports_created_thread(short_tmp, capsys, monkeypatch):
+    from test_bridge import Rig
+
+    async def body():
+        async with Rig(short_tmp) as rig:
+            rig.fake.replies["turn/start"] = lambda params: None
+            monkeypatch.setenv("ANTIPHON_HOME", str(rig.home))
+            monkeypatch.setattr(ipc, "PROMPT_START_TIMEOUT", 0.2)
+            call = ipc.call_raw
+
+            def short_deadline(path, op, args, timeout):
+                return call(path, op, args, min(timeout, 0.8))
+
+            monkeypatch.setattr(ipc, "call_raw", short_deadline)
+            code = await asyncio.to_thread(cli.main, ["start", "-n", "helper", "-C", str(short_tmp), "--json", "--", "go"])
+            assert rig.fake.received("turn/start")
+            out, err = capsys.readouterr()
+            assert not out and THREAD_ID in err and "helper" in err
+            assert code == 5
+
+    asyncio.run(body())

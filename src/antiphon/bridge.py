@@ -15,18 +15,22 @@ requests the daemon sends us, replaced by the approvals module).
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
+import re
 import shlex
 import subprocess
 import sys
 import time
 import uuid
 from collections import deque
+from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 
-from antiphon import callers, ipc, peers
+from antiphon import activity, callers, ipc, peers
 from antiphon.callers import Caller
 from antiphon.claude import launch as launch_mod
 from antiphon.claude import registry
@@ -56,6 +60,7 @@ REQUIRED_ARGS = {
     "send": ("target", "text"),
     "interrupt": ("target",),
     "wait": ("target",),
+    "feed": ("target",),
     "stop": ("target",),
     "resume": ("target",),
     "name": ("new",),
@@ -84,6 +89,35 @@ RECOVERED_TURNS = 5  # how far back to look for the turn that was running; messa
 
 class AlreadyRunning(Exception):
     """Another bridge answers on the control socket."""
+
+
+@contextmanager
+def _after_creation(thread: ThreadState, failure: str):
+    """Every start error after registration must tell the caller what to stop."""
+    context = f"started {thread.name} ({thread.thread_id}), but {failure}"
+    try:
+        yield
+    except DaemonError as e:
+        raise IpcError("delivery_rejected", f"{context}: {e}", e.error) from e
+    except IpcError as e:
+        raise IpcError(e.kind, f"{context}: {e}", e.raw) from e
+    except (TransportClosed, TimeoutError) as e:
+        raise IpcError("daemon_unreachable", f"{context}: {e!r}") from e
+    except Exception as e:
+        # Preserve the IPC handler's traceback and internal error classification.
+        log.exception(context)
+        raise IpcError("internal", f"{context}: {e!r}") from e
+
+
+def _is_busy(thread: ThreadState) -> bool:
+    # The daemon can report idle before the turn's completion arrives.
+    return bool(thread.active_turn_id) or thread.status in ("busy", "approval")
+
+
+@dataclass
+class DisplacedTurn:
+    origin: str
+    superseded: bool = False
 
 
 class PeerChild:
@@ -280,7 +314,14 @@ class Bridge:
         self._holding_queue: set[str] = set()  # threads whose queue must not move: a message is going out, or a stop is under way
         self._carried_on: set[str] = set()  # threads already told to carry on, until a turn of theirs ends
         self._context: dict[str, str] = {}  # thread id -> how full its context was after its last model call
-        self._turn_waiters: dict[str, list[asyncio.Future]] = {}
+        self._tokens: dict[str, dict[str, int]] = {}
+        self.activity = activity.Log()
+        self._feed_events: dict[str, asyncio.Event] = {}
+        self._turn_waiters: dict[str, list[tuple[str | None, asyncio.Future]]] = {}
+        # A delivery reply can overtake a previous turn's queued notifications.
+        self._displaced: dict[str, dict[str, DisplacedTurn]] = {}
+        self._delivery_locks: dict[str, asyncio.Lock] = {}
+        self._continuing: dict[str, list[tuple[str, dict]]] = {}
         self.last_reconcile: float | None = None
         self._reconcile_lock = asyncio.Lock()
         self._tasks: set[asyncio.Task] = set()
@@ -295,6 +336,7 @@ class Bridge:
             "send": self.op_send,
             "interrupt": self.op_interrupt,
             "wait": self.op_wait,
+            "feed": self.op_feed,
             "status": self.op_status,
             "usage": self.op_usage,
             "ls": self.op_ls,
@@ -305,6 +347,8 @@ class Bridge:
         self.notifications = {
             "thread/started": self.on_thread_started,
             "thread/status/changed": self.on_thread_status_changed,
+            "item/started": self.on_item_started,
+            "item/completed": self.on_item_completed,
             "turn/started": self.on_turn_started,
             "turn/completed": self.on_turn_completed,
             "thread/closed": self.on_thread_closed,
@@ -502,7 +546,7 @@ class Bridge:
                     log.exception("the daemon session ended unexpectedly; reconnecting")
                 finally:
                     self.daemon = None
-                    self._cut_off.update(t.thread_id for t in self.state.threads.values() if t.status in ("busy", "approval"))
+                    self._cut_off.update(t.thread_id for t in self.state.threads.values() if _is_busy(t))
                     await d.close()
                 continue
             await asyncio.sleep(delay)
@@ -572,12 +616,61 @@ class Bridge:
             return
         self.save()
 
+    def _wake_feed(self, thread_id: str) -> None:
+        event = self._feed_events.pop(thread_id, None)
+        if event is not None:
+            event.set()
+
+    def _record_item(self, method: str, params: dict) -> None:
+        thread_id = params["threadId"]
+        if thread_id in self.state.threads:
+            line = activity.line(method, params["item"])
+            if line is not None:
+                self.activity.add(thread_id, line)
+                self._wake_feed(thread_id)
+
+    async def on_item_started(self, params) -> None:
+        self._record_item("item/started", params)
+
+    async def on_item_completed(self, params) -> None:
+        self._record_item("item/completed", params)
+
+    def _turn_record(self, thread: ThreadState) -> dict:
+        return self.state.turn_ends.setdefault(thread.thread_id, {
+            "origin": thread.active_turn_id, "ended_turn": None, "ended_origin": None,
+        })
+
+    def turn_end(self, thread: ThreadState) -> dict | None:
+        record = self.state.turn_ends.get(thread.thread_id)
+        if not record or record["ended_turn"] is None:
+            return None
+        return {"origin": record["ended_origin"], "status": thread.outcome, "final": thread.final}
+
+    def _activate_turn(self, thread: ThreadState, turn_id: str, origin: str | None = None) -> None:
+        record = self._turn_record(thread)
+        if record["ended_turn"] == turn_id or turn_id in self._displaced.get(thread.thread_id, {}):
+            return  # A delayed start or delivery reply cannot reopen an older turn.
+        previous = thread.active_turn_id
+        if previous != turn_id:
+            if previous and origin is None:
+                self._displaced.setdefault(thread.thread_id, {})[previous] = DisplacedTurn(record["origin"] or previous)
+                self._carried_on.discard(thread.thread_id)
+                self._cut_off.discard(thread.thread_id)
+            record["origin"] = origin or turn_id
+            thread.active_turn_id = turn_id
+            self._wake_feed(thread.thread_id)
+        elif not record["origin"]:
+            record["origin"] = turn_id
+        self._set_status(thread, "busy")
+
     async def on_turn_started(self, params) -> None:
         thread = self.state.threads.get(params["threadId"])
         if thread is None:
             return
-        thread.active_turn_id = params["turn"]["id"]
-        self._set_status(thread, "busy")
+        if thread.thread_id in self._continuing:
+            self._continuing[thread.thread_id].append(("started", params["turn"]))
+            return
+        self._activate_turn(thread, params["turn"]["id"])
         self.save()
 
     async def on_turn_completed(self, params) -> None:
@@ -588,23 +681,55 @@ class Bridge:
             # Already recorded and announced from the turn list after a reconnect.
             self._recovered_turns.discard(params["turn"]["id"])
             return
+        if thread.thread_id in self._continuing:
+            self._continuing[thread.thread_id].append(("completed", params["turn"]))
+            return
         self._record_turn_end(thread, params["turn"])
 
     def _record_turn_end(self, thread: ThreadState, turn: dict) -> None:
-        """Record a finished turn's outcome, wake the waiters, and announce it."""
+        """Only the current turn can make a thread idle or release its queue."""
+        record = self._turn_record(thread)
+        turn_id = turn["id"]
+        if record["ended_turn"] == turn_id:
+            return
+        active = thread.active_turn_id
+        displaced_turns = self._displaced.get(thread.thread_id, {})
+        displaced = displaced_turns.get(turn_id)
+        if active and active != turn_id and not displaced:
+            return
         status, final = _outcome(turn)
-        self._carried_on.discard(thread.thread_id)
-        self._cut_off.discard(thread.thread_id)
+        origin = displaced.origin if displaced else record["origin"] or turn_id
+        # Displacement order is turn order. Earlier waiters still need their
+        # answers, but those answers must never replace a later published end.
+        for earlier in displaced_turns.values():
+            if earlier is displaced:
+                break
+            earlier.superseded = True
+        if displaced:
+            del displaced_turns[turn_id]
+            if displaced.superseded:
+                self._wake_waiters(thread.thread_id, status, final, origin)
+                return
+        record.update(ended_turn=turn_id, ended_origin=origin)
         thread.outcome = status
         thread.final = final
-        thread.active_turn_id = None
         if status != "completed":
             thread.last_error = {"message": (turn.get("error") or {}).get("message", ""), "at": time.time()}
-        self._set_status(thread, "idle")
+        if not displaced:
+            self._clear_active(thread)
         self.save()
-        self._wake_waiters(thread.thread_id, status, final)
+        self._wake_feed(thread.thread_id)
+        self._wake_waiters(thread.thread_id, status, final, origin)
         self._spawn(self._announce_turn_end(thread, final), "antiphon-turn-end")
-        self._spawn(self._deliver_queued(thread), "antiphon-queued")
+        if not displaced:
+            self._spawn(self._deliver_queued(thread), "antiphon-queued")
+
+    def _clear_active(self, thread: ThreadState) -> None:
+        self._turn_record(thread)["origin"] = None
+        self._carried_on.discard(thread.thread_id)
+        self._cut_off.discard(thread.thread_id)
+        thread.active_turn_id = None
+        self._set_status(thread, "idle")
 
     async def _deliver_queued(self, thread: ThreadState) -> None:
         """Start the next queued message's turn. The queue is the bridge's own although Codex
@@ -612,7 +737,8 @@ class Bridge:
         back, ahead of the work the restart cut off and without the network access a thread
         of ours has (restart-with-queue.jsonl). A turn's end and a reconcile pass can both
         come here at once, and the thread reads idle until the message has been taken."""
-        if not thread.queued or thread.status not in ("idle", "unloaded") or thread.thread_id in self._holding_queue:
+        if (not thread.queued or thread.active_turn_id or thread.status not in ("idle", "unloaded")
+                or thread.thread_id in self._holding_queue):
             return
         self._holding_queue.add(thread.thread_id)
         text = thread.queued.pop(0)
@@ -628,11 +754,15 @@ class Bridge:
             self._holding_queue.discard(thread.thread_id)
         self.save()
 
-    def _wake_waiters(self, thread_id: str, status: str, final: str | None) -> None:
+    def _wake_waiters(self, thread_id: str, status: str, final: str | None, origin: str | None = None) -> None:
         """Hand every pending `wait` on a thread a terminal status, so a stop or a
         thread going away answers the waiter at once instead of at its own timeout."""
-        for waiter in self._turn_waiters.pop(thread_id, []):
-            if not waiter.done():
+        for expected, waiter in self._turn_waiters.pop(thread_id, []):
+            if waiter.done():
+                continue
+            if origin and expected and expected != origin:
+                self._turn_waiters.setdefault(thread_id, []).append((expected, waiter))
+            else:
                 waiter.set_result((status, final))
 
     async def _announce_turn_end(self, thread: ThreadState, final: str) -> None:
@@ -686,14 +816,18 @@ class Bridge:
         self.save()
 
     async def on_token_usage(self, params) -> None:
+        thread_id = params["threadId"]
         usage = params["tokenUsage"]
         window = usage.get("modelContextWindow")
-        self._context[params["threadId"]] = f"{usage['last']['totalTokens']} tokens" + (f" of {window}" if window else "")
+        self._context[thread_id] = f"{usage['last']['totalTokens']} tokens" + (f" of {window}" if window else "")
+        if thread_id in self.state.threads:
+            self._tokens[thread_id] = {"input": usage["last"]["inputTokens"], "output": usage["total"]["outputTokens"]}
 
     def _set_status(self, thread: ThreadState, status: str) -> None:
         if thread.status == status:
             return
         thread.status = status
+        self._wake_feed(thread.thread_id)
         if thread.thread_id in self.children:
             self._spawn(self._child_cmd(thread, cmd="status", status=status), "antiphon-child-status")
 
@@ -793,7 +927,7 @@ class Bridge:
             await self._adopt(d, unknown)
         # Subscribing after the adoption so a thread found in this pass is live in it too.
         for thread in list(self.state.threads.values()):
-            if self.subscribed.get(thread.thread_id) != d.epoch and thread.status != "unloaded":
+            if self.subscribed.get(thread.thread_id) != d.epoch and (thread.status != "unloaded" or thread.active_turn_id):
                 await self._subscribe(d, thread, cold=thread.thread_id not in loaded)
             if thread.child_pid is None:
                 await self.ensure_peer(thread)
@@ -807,7 +941,8 @@ class Bridge:
         shows its own approval prompt. The bridge listens and never answers for it, so the
         prompt stays the human's to decide. A `cold` thread, one the daemon does not have
         loaded, is rebuilt by this resume and gets its instructions back with it."""
-        was_busy = thread.status in ("busy", "approval")
+        active = thread.active_turn_id
+        was_busy = active is not None or thread.status in ("busy", "approval")
         try:
             result = await d.thread_resume(thread.thread_id, thread.instructions if cold else None)
         except DaemonError as e:
@@ -819,11 +954,16 @@ class Bridge:
                 log.warning("thread/resume %s failed: %r", thread.thread_id, e)
             return
         self.subscribed[thread.thread_id] = d.epoch
-        self._set_status(thread, _status_of(result["thread"]))
+        if thread.active_turn_id == active:
+            self._set_status(thread, _status_of(result["thread"]))
+        elif active not in self._displaced.get(thread.thread_id, {}):
+            return
         if was_busy:
             try:
-                await self._recover_turn(d, thread)
+                await self._recover_turn(d, thread, active)
             except (DaemonError, TransportClosed, TimeoutError) as e:
+                if thread.active_turn_id != active:
+                    return  # A live notification or newer delivery superseded this read.
                 # Nobody has heard what became of the turn yet, so the next pass asks again.
                 self.subscribed.pop(thread.thread_id, None)
                 self._set_status(thread, "busy")
@@ -831,18 +971,41 @@ class Bridge:
                     raise
                 log.warning("what became of the turn on %s could not be read: %r", thread.name, e)
 
-    async def _recover_turn(self, d: Daemon, thread: ThreadState) -> None:
+    async def _recover_turn(self, d: Daemon, thread: ThreadState, active: str | None) -> None:
         """What became of the turn that was running when the bridge last saw this thread:
         it may have ended while the bridge or the daemon was away, unseen."""
         turns = (await d.request("thread/turns/list", {"threadId": thread.thread_id, "limit": RECOVERED_TURNS, "sortDirection": "desc"}))["data"]
-        if not turns:
+        turn = next((t for t in turns if t["id"] == active), None)
+        if thread.active_turn_id != active:
+            # A fresh delivery may have overtaken recovery of the previous turn.
+            displaced = self._displaced.get(thread.thread_id, {})
+            if active not in displaced:
+                return
+            if turn is None:
+                self._wake_waiters(thread.thread_id, "failed", f"failed: turn {active} is missing from history", displaced.pop(active).origin)
+            elif turn["status"] != "inProgress":
+                self._record_recovered_end(thread, turn)
             return
-        # A message queued on the thread may have started a turn since. The daemon can list that
-        # one as "interrupted" in the moment before it runs (restart-with-queue.jsonl), so the
-        # turn to ask about is the one the bridge saw running, not the newest.
-        turn = next((t for t in turns if t["id"] == thread.active_turn_id), turns[0])
+        if active is None:
+            if not turns:
+                return
+            turn = turns[0]
+        if turn is None:
+            # A bounded history cannot prove whose answer a different turn holds.
+            log.warning("turn %s on %s is missing from history", active, thread.name)
+            self._clear_active(thread)
+            self.state.turn_ends.pop(thread.thread_id, None)
+            thread.outcome = "failed"
+            thread.final = f"failed: turn {active} is missing from history"
+            self.save()
+            self._wake_feed(thread.thread_id)
+            self._wake_waiters(thread.thread_id, thread.outcome, thread.final)
+            self._spawn(self._announce_turn_end(thread, thread.final), "antiphon-turn-end")
+            return
         if turn["status"] == "inProgress":
+            # Resume distinguishes a running turn from one blocked on approval.
             thread.active_turn_id = turn["id"]
+            self._wake_feed(thread.thread_id)
             return
         if turn["status"] == "interrupted" and turn.get("completedAt") is None:
             # A turn a daemon restart took down never completes (restart-mid-turn.jsonl), where
@@ -851,12 +1014,14 @@ class Bridge:
             if await self._carry_on(thread):
                 return
             turn = {**turn, "error": {"message": RESTART_INTERRUPTED}}
-        self._recovered_turns.add(turn["id"])
-        self._record_turn_end(thread, turn)
+        self._record_recovered_end(thread, turn)
         if turns[0]["status"] == "inProgress":
             # Another turn has started since, so the thread is busy although that one is over.
-            thread.active_turn_id = turns[0]["id"]
-            self._set_status(thread, "busy")
+            self._activate_turn(thread, turns[0]["id"])
+
+    def _record_recovered_end(self, thread: ThreadState, turn: dict) -> None:
+        self._recovered_turns.add(turn["id"])
+        self._record_turn_end(thread, turn)
 
     async def _carry_on(self, thread: ThreadState) -> bool:
         """Have a thread antiphon started take up the turn a daemon restart cut off; True when
@@ -867,14 +1032,17 @@ class Bridge:
         if thread.origin != "spawned" or thread.thread_id not in self._cut_off or thread.thread_id in self._carried_on:
             return False
         try:
-            await self._deliver_into(thread, CARRY_ON)
+            delivery = await self._deliver_into(thread, CARRY_ON, carry_from=thread.active_turn_id)
         except (DaemonError, IpcError) as e:
             if isinstance(e, IpcError) and e.kind == "daemon_unreachable":
                 raise TransportClosed(str(e)) from e  # gone again already; the next connection tries again
             log.warning("%s could not be told to carry on after the daemon restart: %r", thread.name, e)
             return False
+        if delivery is None:
+            return False  # A newer send won the race, so the cut-off turn remains interrupted.
         self._cut_off.discard(thread.thread_id)
-        self._carried_on.add(thread.thread_id)
+        if thread.active_turn_id == delivery.turn_id:
+            self._carried_on.add(thread.thread_id)
         log.info("%s was mid-turn when the daemon restarted; told to carry on", thread.name)
         return True
 
@@ -949,9 +1117,17 @@ class Bridge:
         for text in thread.queued:
             log.warning("%s went away with a message still queued: %.200s", thread.name, text)
         self.state.threads.pop(thread.thread_id, None)
+        self.state.turn_ends.pop(thread.thread_id, None)
+        self._displaced.pop(thread.thread_id, None)
+        self._delivery_locks.pop(thread.thread_id, None)
+        self._continuing.pop(thread.thread_id, None)
+        self._carried_on.discard(thread.thread_id)
+        self.activity.drop(thread.thread_id)
+        self._wake_feed(thread.thread_id)
         await self._child_exited(thread)
         self.subscribed.pop(thread.thread_id, None)
         self._context.pop(thread.thread_id, None)
+        self._tokens.pop(thread.thread_id, None)
         self._wake_waiters(thread.thread_id, "stopped", None)
 
     # --- peer children ------------------------------------------------------------------
@@ -1093,16 +1269,20 @@ class Bridge:
         if spawner == "human":
             log.info("%s reports to a human; nothing to deliver to: %.80s", thread.name, text)
             return False
-        if spawner in self.state.threads:
+        parent = self.state.threads.get(spawner)
+        if parent is not None:
             try:
-                await self._deliver_into(self.state.threads[spawner], text)
+                await self._deliver_into(parent, text)
             except DaemonError as e:
                 log.warning("could not deliver %s's report into its spawner thread: %r", thread.name, e)
                 return False
             except (IpcError, TransportClosed, TimeoutError) as e:
+                if self.state.threads.get(spawner) is not parent:
+                    log.warning("spawner thread of %s was stopped; dropping its report", thread.name)
+                    return False
                 # Turns end while a restarting daemon waits for them and takes no new ones.
                 log.warning("%s's report waits until its spawner thread can take it: %r", thread.name, e)
-                self.state.threads[spawner].queued.append(text)
+                parent.queued.append(text)
                 self.save()
             return True
         record = registry.resolve_session(spawner, self.sessions_dir)
@@ -1131,17 +1311,39 @@ class Bridge:
             self._set_status(thread, _status_of(result["thread"]))
         return d
 
-    async def _deliver_into(self, thread: ThreadState, text: str):
-        """Steer or start a turn on a hosted thread, resuming it first if it was unloaded."""
-        d = await self.ensure_loaded(thread)
-        effort = None if thread.effort_sent else thread.effort
-        delivery = await deliver(d, thread.thread_id, text, self._sandbox_policy(thread), effort, thread.instructions)
-        if delivery.kind == "started":
-            thread.effort_sent = True
-        thread.active_turn_id = delivery.turn_id
-        self._set_status(thread, "busy")
-        self.save()
-        return delivery
+    def _require_hosted(self, thread: ThreadState) -> None:
+        if self.state.threads.get(thread.thread_id) is not thread:
+            raise IpcError("stopped", f"{thread.thread_id} was stopped during the request")
+
+    async def _deliver_into(self, thread: ThreadState, text: str, *, carry_from: str | None = None):
+        """Only an explicit carry-on transfers an origin to another daemon turn."""
+        tid = thread.thread_id
+        async with self._delivery_locks.setdefault(tid, asyncio.Lock()):
+            self._require_hosted(thread)
+            d = await self.ensure_loaded(thread)
+            self._require_hosted(thread)
+            origin = None
+            if carry_from is not None:
+                if thread.active_turn_id != carry_from:
+                    return  # A fresh delivery got there before recovery.
+                origin = self._turn_record(thread)["origin"] or carry_from
+                # A fast continuation can complete before its reply tells us its id.
+                self._continuing[tid] = []
+            effort = None if thread.effort_sent else thread.effort
+            try:
+                delivery = await deliver(d, tid, text, self._sandbox_policy(thread), effort, thread.instructions)
+                self._require_hosted(thread)
+                if delivery.kind == "started":
+                    thread.effort_sent = True
+                self._activate_turn(thread, delivery.turn_id, origin)
+            finally:
+                for event, turn in self._continuing.pop(tid, []):
+                    if event == "started":
+                        self._activate_turn(thread, turn["id"])
+                    else:
+                        self._record_turn_end(thread, turn)
+            self.save()
+            return delivery
 
     # --- names ---------------------------------------------------------------------------
 
@@ -1150,8 +1352,20 @@ class Bridge:
         names.update(r.name for r in self.live_records() if "name" in r.data)
         return names
 
+    def _new_name(self, wanted: str, former: str | None = None) -> str:
+        if re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", wanted, re.I):
+            raise IpcError("usage", f"{wanted!r} looks like a thread id, choose another name")
+        return registry.unique_name(wanted, self.taken_names() - {former})
+
+    def is_thread_id(self, target: str) -> bool:
+        return target in self.state.threads or target in self.state.stopped.values()
+
     def resolve(self, target: str) -> ThreadState:
-        """The hosted thread a caller means: exact name, else a unique thread-id prefix."""
+        """A full id wins over a name, which wins over a unique id prefix."""
+        if target in self.state.threads:
+            return self.state.threads[target]
+        if target in self.state.stopped.values():
+            raise IpcError("stopped", f"{target!r} was stopped; bring it back with: antiphon resume {target}")
         by_name = [t for t in self.state.threads.values() if t.name == target]
         if len(by_name) == 1:
             return by_name[0]
@@ -1170,6 +1384,8 @@ class Bridge:
 
     def started_session(self, target: str) -> SessionState | None:
         """The Claude Code session antiphon started that a caller means, by name or id."""
+        if self.is_thread_id(target):
+            return None
         by_name = [s for s in self.state.sessions.values() if s.name == target]
         if len(by_name) == 1:
             return by_name[0]
@@ -1210,12 +1426,13 @@ class Bridge:
             raise IpcError("precondition", "run this from a Codex thread antiphon hosts, or set CODEX_THREAD_ID")
 
     async def op_start(self, args: dict, caller: Caller) -> dict:
+        deadline = asyncio.get_running_loop().time() + ipc.PROMPT_START_TIMEOUT
         self._require_known_codex_caller(caller)
         d = await self._require_daemon()
         skills_warning = await self.share_claude_skills(d)
         cwd = args["cwd"]
         wanted = args.get("name") or f"codex-{os.path.basename(cwd.rstrip('/'))}"
-        name = registry.unique_name(wanted, self.taken_names())
+        name = self._new_name(wanted)
         worktree = None
         if args["worktree"]:
             worktree = await asyncio.to_thread(self._add_worktree, cwd, name)
@@ -1241,12 +1458,18 @@ class Bridge:
                 instructions=instructions,
             )
             self.state.threads[thread_id] = thread
-            # thread/start subscribes the connection that made it.
-            self.subscribed[thread_id] = d.epoch
-            self.save()
-            self._record_spawner(thread)
-            await self.ensure_peer(thread)
+            with _after_creation(thread, "could not finish setup"):
+                # thread/start subscribes the connection that made it.
+                self.subscribed[thread_id] = d.epoch
+                self.save()
+                self._record_spawner(thread)
+                await self.ensure_peer(thread)
         reply = {"name": name, "thread_id": thread_id, "cwd": cwd}
+        if args.get("prompt") is not None:
+            with _after_creation(thread, "could not confirm delivery of the prompt"):
+                async with asyncio.timeout_at(deadline):
+                    delivery = await self._deliver_into(thread, args["prompt"])
+                reply["turn_id"] = delivery.turn_id
         if skills_warning:
             reply["skills_warning"] = skills_warning
         return reply
@@ -1261,7 +1484,7 @@ class Bridge:
         cwd = args["cwd"]
         wanted = args.get("name") or f"claude-{os.path.basename(cwd.rstrip('/'))}"
         spec = launch_mod.Spec(
-            name=registry.unique_name(wanted, self.taken_names()), cwd=cwd,
+            name=self._new_name(wanted), cwd=cwd,
             model=args.get("model"), hook=launch_mod.forward_hook(), gate=args.get("gate"), prompt=args.get("prompt"),
             instructions=args.get("instructions"), effort=args.get("effort"), gate_prompts=args.get("gate_prompts", False),
         )
@@ -1332,14 +1555,22 @@ class Bridge:
         thread = self.resolve(args["target"])
         text = args["text"]
         try:
-            if args.get("queue") and (thread.status in ("busy", "approval") or thread.queued or thread.thread_id in self._holding_queue):
+            if args.get("queue") and (_is_busy(thread) or thread.queued or thread.thread_id in self._holding_queue):
                 thread.queued.append(text)
                 self.save()
                 return {"kind": "queued", "thread_id": thread.thread_id, "name": thread.name}
             delivery = await self._deliver_into(thread, text)
         except DaemonError as e:
             raise IpcError("delivery_rejected", f"{e.method}: {e.error.get('message')}", e.error) from e
-        return {"kind": delivery.kind, "turn_id": delivery.turn_id, "thread_id": thread.thread_id, "name": thread.name}
+        record = self._turn_record(thread)
+        if delivery.turn_id == record["ended_turn"]:
+            origin = record["ended_origin"]
+        elif delivery.turn_id == thread.active_turn_id:
+            origin = record["origin"]
+        else:
+            origin = self._displaced[thread.thread_id][delivery.turn_id].origin
+        return {"kind": delivery.kind, "turn_id": delivery.turn_id, "origin": origin,
+                "thread_id": thread.thread_id, "name": thread.name}
 
     async def op_interrupt(self, args: dict, caller: Caller) -> dict:
         if self.started_session(args["target"]) is not None:
@@ -1365,9 +1596,10 @@ class Bridge:
     async def op_wait(self, args: dict, caller: Caller) -> dict:
         thread = self.resolve(args["target"])
         timeout = args.get("timeout") or WAIT_DEFAULT_TIMEOUT
-        if thread.status in ("busy", "approval"):
+        if _is_busy(thread):
             waiter = asyncio.get_running_loop().create_future()
-            self._turn_waiters.setdefault(thread.thread_id, []).append(waiter)
+            origin = self._turn_record(thread)["origin"] or thread.active_turn_id
+            self._turn_waiters.setdefault(thread.thread_id, []).append((origin, waiter))
             try:
                 status, final = await asyncio.wait_for(waiter, timeout)
             except TimeoutError as e:
@@ -1375,6 +1607,41 @@ class Bridge:
         else:
             status, final = thread.outcome or thread.status, thread.final
         return {"status": status, "final": final, "thread_id": thread.thread_id}
+
+    def _feed_snapshot(self, thread: ThreadState, position: str | None) -> dict:
+        state = {
+            "thread_id": thread.thread_id, "status": thread.status, "active_turn_id": thread.active_turn_id,
+            "pending": sum(not p["resolved"] for p in thread.pending), "ended": self.turn_end(thread),
+        }
+        # A turn can finish between polls without adding a line. Each caller's
+        # cursor identifies both the state it saw and its place in the log.
+        stamp = hashlib.blake2s(json.dumps(state).encode(), digest_size=16).hexdigest()
+        lines, cursor, gap = self.activity.after(thread.thread_id, position)
+        # Usage stays out of the cursor so it cannot shorten a poll.
+        return {**state, "tokens": self._tokens.get(thread.thread_id),
+                "lines": lines, "cursor": f"{cursor}.{stamp}", "gap": gap}
+
+    async def op_feed(self, args: dict, caller: Caller) -> dict:
+        thread = self.resolve(args["target"])
+        after = args.get("after")
+        position = after.partition(".")[0] if after is not None else None
+        reply = self._feed_snapshot(thread, position)
+        wait = args.get("wait", 0)
+        if wait <= 0 or reply["lines"] or reply["gap"]:
+            return reply
+        baseline = after or reply["cursor"]
+        try:
+            async with asyncio.timeout(wait):
+                while reply["cursor"] == baseline:
+                    event = self._feed_events.setdefault(thread.thread_id, asyncio.Event())
+                    await event.wait()
+                    self._require_hosted(thread)
+                    reply = self._feed_snapshot(thread, position)
+        except TimeoutError:
+            # A change or stop can coincide with the deadline.
+            self._require_hosted(thread)
+            return self._feed_snapshot(thread, position)
+        return reply
 
     async def op_status(self, args: dict, caller: Caller) -> dict:
         target = args.get("target")
@@ -1442,8 +1709,10 @@ class Bridge:
         session = self.started_session(args["target"])
         if session is not None:
             return await self._stop_session(session)
+        thread = self.resolve(args["target"])
         async with self._reconcile_lock:
-            return await self._stop_thread(self.resolve(args["target"]))
+            self._require_hosted(thread)
+            return await self._stop_thread(thread)
 
     @staticmethod
     def _can_auto_retire(thread: ThreadState) -> bool:
@@ -1508,7 +1777,7 @@ class Bridge:
         self._require_known_codex_caller(caller)
         target = args["target"]
         d = await self._require_daemon()
-        thread_id = self._stopped_id(target) or target
+        thread_id = target if self.is_thread_id(target) else self._stopped_id(target) or target
         async with self._reconcile_lock:
             if thread_id in self.state.threads:
                 thread = self.state.threads[thread_id]
@@ -1523,7 +1792,7 @@ class Bridge:
                 raise IpcError("precondition", f"thread/resume {thread_id} failed: {e.error.get('message')}", e.error) from e
             info = result["thread"]
             former = next((n for n, tid in self.state.stopped.items() if tid == thread_id), None)
-            name = registry.unique_name(former or info.get("name") or f"codex-{os.path.basename(info['cwd'])}", self.taken_names())
+            name = self._new_name(former or info.get("name") or f"codex-{os.path.basename(info['cwd'])}")
             thread = ThreadState(
                 thread_id=thread_id, name=name, cwd=info["cwd"], origin="spawned", spawner=caller.owner_id,
                 read_only=(result.get("sandbox") or {}).get("type") == "readOnly", status=_status_of(info),
@@ -1542,7 +1811,7 @@ class Bridge:
     async def op_name(self, args: dict, caller: Caller) -> dict:
         thread = self.resolve(args["target"])
         d = await self._require_daemon()
-        name = registry.unique_name(args["new"], self.taken_names() - {thread.name})
+        name = self._new_name(args["new"], thread.name)
         try:
             await d.set_name(thread.thread_id, name)
         except DaemonError as e:

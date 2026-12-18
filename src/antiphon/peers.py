@@ -224,6 +224,8 @@ class CodexSide:
 
     def _claude_session(self, name: str) -> registry.Record | None:
         """The live Claude Code session of that name; the peer children carry thread names and are not sessions."""
+        if self.bridge.is_thread_id(name):
+            return None
         record = registry.by_name(name, self.bridge.sessions_dir)
         if record is None or record.pid in {t.child_pid for t in self.bridge.state.threads.values()}:
             return None

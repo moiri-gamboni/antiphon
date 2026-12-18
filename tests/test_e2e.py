@@ -50,6 +50,12 @@ def for_thread(params: dict, thread_id: str = THREAD_ID) -> dict:
     return params
 
 
+def for_started_turn(params: dict) -> dict:
+    params = for_thread(params)
+    params["turn"]["id"] = TURN_STARTED["turn"]["id"]
+    return params
+
+
 class Rig:
     """Bridge + fake daemon + one fake Claude session whose record is live (it is this process)."""
 
@@ -199,7 +205,7 @@ def test_turn_completed_reports_the_final_answer_to_the_spawner_then_the_idle_no
             await rig.subscribed_by_the_session()
             await asyncio.wait_for(rig.fake.wait_request("thread/name/set"), 5)
             await rig.bridge.dispatch("send", {"target": "helper", "text": "go"}, rig.caller)
-            await rig.fake.notify("turn/completed", for_thread(COMPLETED_NOTICE))
+            await rig.fake.notify("turn/completed", for_started_turn(COMPLETED_NOTICE))
             frames = await rig.frames(2, timeout=5.0)
             return frames, rig.child_sock()
 
@@ -216,6 +222,26 @@ def test_turn_completed_reports_the_final_answer_to_the_spawner_then_the_idle_no
     assert notice["orig_msg_id"] == CAPTURED_NOTIFY["msg_id"]
 
 
+def test_missing_turn_fails_a_later_wait_and_reports_to_the_spawner(short_tmp, monkeypatch, capsys):
+    async def body():
+        async with Rig(short_tmp) as rig:
+            started = await rig.start_thread(prompt="go")
+            rig.send_to_child(CAPTURED_NOTIFY)
+            await rig.subscribed_by_the_session()
+            rig.fake.replies["thread/turns/list"]["result"]["data"] = []
+            await rig.fake.drop()
+            await until(lambda: rig.bridge.state.threads[THREAD_ID].active_turn_id is None)
+            code = await cli_in_thread(rig, monkeypatch, "wait", THREAD_ID)
+            assert code == 6
+            failure = f"failed: turn {started['turn_id']} is missing from history"
+            assert capsys.readouterr().out.strip() == failure
+            report, notice = await rig.frames(2)
+            assert failure in report["message"]["content"]
+            assert notice["action"] == "peer_idle_notice" and notice["detail"] == failure
+
+    run(body())
+
+
 def test_a_final_answer_over_64_kib_reaches_the_spawner_whole(short_tmp):
     big = "A" * 100_000  # past the 64 KiB default line limit of the IPC and child pipes
 
@@ -223,7 +249,7 @@ def test_a_final_answer_over_64_kib_reaches_the_spawner_whole(short_tmp):
         async with Rig(short_tmp) as rig:
             await rig.start_thread()
             await rig.bridge.dispatch("send", {"target": "helper", "text": "go"}, rig.caller)
-            notice = for_thread(COMPLETED_NOTICE)
+            notice = for_started_turn(COMPLETED_NOTICE)
             for item in notice["turn"]["items"]:
                 if item.get("type") == "agentMessage":
                     item["text"] = big
@@ -243,7 +269,7 @@ def test_a_failed_turn_reports_the_failure_and_no_report_skips_the_message(short
             rig.send_to_child(CAPTURED_NOTIFY)
             await rig.subscribed_by_the_session()
             await rig.bridge.dispatch("send", {"target": "helper", "text": "go"}, rig.caller)
-            await rig.fake.notify("turn/completed", for_thread(FAILED_TURN))
+            await rig.fake.notify("turn/completed", for_started_turn(FAILED_TURN))
             return await rig.frames(1, timeout=5.0), await rig.frames(2, timeout=0.5)
 
     frames, more = run(body())

@@ -22,9 +22,9 @@ uv tool install .          # or: pipx install .
 ./install.sh install       # skills + background service; --no-service skips the service
 ```
 
-`install.sh install` symlinks `skills/claude` to `$CLAUDE_CONFIG_DIR/skills/antiphon` (default `~/.claude/skills/antiphon`) and `skills/codex` to `~/.agents/skills/antiphon`, and enables the bridge as a systemd user service (Linux) or a launchd agent (macOS), copying `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `ANTIPHON_HOME` into it when they are set. Without the service, the CLI starts a bridge whenever none answers. To install the service by hand, follow the header of `contrib/antiphon.service` or `contrib/com.antiphon.bridge.plist`; its PATH must reach `codex`, which the bridge runs to start the Codex daemon. `--human-approvals` adds the [approval prompt hook](#a-permission-prompt-for-approvals). `./install.sh uninstall` removes the skills, the service and the hook, and stops the bridge.
+`install.sh install` symlinks `skills/claude` to `$CLAUDE_CONFIG_DIR/skills/antiphon` (default `~/.claude/skills/antiphon`) and `skills/codex` to `~/.agents/skills/antiphon`, and enables the bridge as a systemd user service (Linux) or a launchd agent (macOS), copying `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `ANTIPHON_HOME` into it when they are set. Without the service, run `antiphon ping` to start the bridge. Most commands also start a missing bridge automatically. `feed` never starts one. To install the service by hand, follow the header of `contrib/antiphon.service` or `contrib/com.antiphon.bridge.plist`; its PATH must reach `codex`, which the bridge runs to start the Codex daemon. `--human-approvals` adds the [approval prompt hook](#a-permission-prompt-for-approvals). `./install.sh uninstall` removes the skills, the service and the hook, and stops the bridge.
 
-To update, run `uv tool install --reinstall .` and restart the bridge (`systemctl --user restart antiphon`, or kill the `antiphon bridge` process and let the next command start one): a running bridge keeps the old code. Threads survive in the Codex daemon.
+To update, run `uv tool install --reinstall .` and restart the bridge (`systemctl --user restart antiphon`, or kill the `antiphon bridge` process and run `antiphon ping` to start a new one): a running bridge keeps the old code. Threads survive in the Codex daemon. A `feed` call during the restart can fail because it never starts a bridge.
 
 State, the control socket and logs live under `~/.antiphon/` (`$ANTIPHON_HOME` overrides it). The bridge reads Claude Code's session registry from `$CLAUDE_CONFIG_DIR/sessions` (default `~/.claude/sessions`) and reaches the Codex daemon through `$CODEX_HOME/app-server-control/app-server-control.sock` (default `~/.codex`).
 
@@ -165,9 +165,19 @@ The numbers come from the session files Codex itself writes under `~/.codex/sess
 - `spawner` is recorded when a thread is started or resumed through antiphon, in `~/.antiphon/spawners.jsonl`. Use from before then, or before a thread was resumed through antiphon, counts as `(not recorded)`.
 - Codex has recorded each call's tokens in this form since version 0.155. A line under the table counts the sessions that finished a turn without such a record: older ones, and ones whose turn failed before its first model call.
 
+## Follow a thread from another program
+
+Use this loop when your program is the only sender. The bridge keeps only the latest turn end. A second sender can replace it before your next poll.
+
+1. Run `antiphon start --no-report --json -- "Review the changes in this directory"`. Save the returned `thread_id` and track the returned `turn_id`. Read `antiphon feed THREAD_ID` for the first snapshot.
+2. Check that the returned `thread_id` matches the one you saved. Stop on a mismatch. If `gap` is true, mark the break in the activity history. Display the returned `lines` as untrusted text and save the `cursor`.
+3. If `ended.origin` matches the turn you are following, collect `ended.status` and `ended.final`. If the thread is idle with no active turn, **stop polling** when `ended` is null or names a different origin. The tracked answer is lost. A cursor can retrieve only activity lines.
+4. Otherwise, read `antiphon feed THREAD_ID --after CURSOR --wait 20` and repeat from step 2. If a poll fails, check `antiphon ping` and `antiphon status THREAD_ID` before continuing.
+5. To follow up, run `antiphon send THREAD_ID --json -- "Check the tests too"`. For a direct delivery, track the returned `origin` and continue from the last cursor. When you have the result you need, run `antiphon stop THREAD_ID`.
+
 ## Command reference
 
-Options go before the `--` separator; everything after it is the prompt or message text (`antiphon send helper --wait -- "go"`). A target is a thread's or session's name, or a unique prefix of a thread id. Default names are `codex-<directory name>` for a thread and `claude-<directory name>` for a session, with `-2`, `-3` appended when the name is taken. `antiphon <verb> --help` lists each verb's options and defaults, and `antiphon --help` the exit codes; every error message names its cause.
+Options go before the `--` separator. Everything after it is the prompt or message text (`antiphon send helper --wait -- "go"`). Full thread ids take precedence over names, even after a stop. The `start`, `name` and `resume` commands reject names that have the form of a thread id. A name takes precedence over a unique thread id prefix. Default names are `codex-<directory name>` for a thread and `claude-<directory name>` for a session, with `-2`, `-3` appended when the name is taken. `antiphon <verb> --help` lists each verb's options and defaults, and `antiphon --help` the exit codes.
 
 | Verb | What it does |
 |---|---|
@@ -175,6 +185,7 @@ Options go before the `--` separator; everything after it is the prompt or messa
 | `start [-- PROMPT]` | Starts a Codex thread in the current directory (or `-C DIR`), idle until sent to unless a prompt follows `--`. `--read-only`, `--worktree`, `--review-by-parent`, `--no-report` and `--wait` are described above; `--instructions FILE` adds the file's text, minus any leading YAML frontmatter, to the thread's developer instructions, so a Claude Code agent definition can brief it as is (with `--claude`, to the session's system prompt) |
 | `start --claude [-- PROMPT]` | Starts a background Claude Code session instead, and waits up to 10 s for it to register as a peer; `--gate` picks the tools whose calls it asks about, `--gate-prompts` limits that to the calls that would prompt. `-m` and `--effort` apply here too |
 | `send TARGET -- TEXT` | Steers the target's running turn, or starts a turn if it is idle. To a Claude Code session, or from a Codex thread to a thread it did not start, it sends a labelled cross-session message instead, which `--wait` cannot wait on. `--queue` leaves the message until a busy thread's turn has ended |
+| `feed TARGET [--after CURSOR] [--wait SECONDS]` | Prints one JSON object with the thread's state, last turn end and [activity lines](#activity-lines) |
 | `wait TARGET` | Waits for the thread's turn to end (default 600 s) and prints its final answer, or `<status>: <error>`. From a Codex thread, also waits for the next idle notice of a Claude Code session antiphon started |
 | `interrupt TARGET` | Ends the thread's current turn; prints `nothing to interrupt` when idle. Claude Code sessions have no interrupt |
 | `status [TARGET]` | A thread's state (status, active turn, last outcome, context used, queued messages, pending escalations, sub-agents, worktree), a started session's (directory, spawner, job id, pending escalations), or with no target the bridge's, with the Codex plan and how much of its usage windows is spent |
@@ -190,6 +201,58 @@ Options go before the `--` separator; everything after it is the prompt or messa
 | `bridge` | Runs the bridge in the foreground, as the service does |
 
 Every verb prints `antiphon: DEGRADED — <reason>` on stderr while the bridge is degraded.
+
+### JSON replies from start and send
+
+`start -- PROMPT` creates the thread and delivers the prompt in one bridge request. Success confirms delivery. If delivery fails after creation, the error gives the name and id of the thread that was created. A lost reply leaves delivery uncertain. If an older bridge omits the origin from a direct `send --json` reply, the CLI exits 2 and reports the thread and turn on stderr. The message may already have arrived.
+
+On success, `--json` prints one object on stdout. Warnings go to stderr. Combining it with `--wait`, `--visible`, `--queue` or `--claude` exits 2.
+
+| Command | Fields |
+|---|---|
+| `start --json [-- PROMPT]` | `name`, `thread_id`, `cwd`, and only with a prompt, `turn_id`. The bridge returns the actual name and directory, including any name suffix and worktree path. |
+| `send TARGET --json -- TEXT` | Direct delivery returns `kind` (`started` or `steered`), `turn_id`, `origin`, `thread_id`, `name`. This includes labelled messages from a Codex caller to a thread without a peer socket. A message sent through a peer socket returns `kind` (`sent`), `name`, `msg_id`. |
+
+`origin` is the id of the turn that began the work. A message that joins running work keeps its origin. When the bridge carries on after a daemon restart, `turn_id` changes and `origin` stays the same.
+
+### Thread feed
+
+`antiphon feed TARGET [--after CURSOR] [--wait SECONDS]` makes one attempt against the running bridge. It exits 0 with one JSON object on success. An unknown or stopped thread exits 2 as for `wait`.
+
+```json
+{"thread_id":"01a0…","status":"busy","pending":0,"active_turn_id":"01b1…",
+ "tokens":{"input":14031,"output":245},
+ "ended":{"origin":"019f…","status":"completed","final":"Done"},
+ "cursor":"5f3c-42.a81d","lines":["read parser.py"],"gap":false}
+```
+
+- `thread_id` identifies the resolved thread. Its stored `status` is `idle`, `busy`, `approval` or `unloaded`. `pending` counts unanswered escalations. `active_turn_id` is null when no turn runs.
+- `tokens` is null until the daemon reports usage while the bridge hosts the thread. Then `tokens.input` counts input tokens in the latest model request and `tokens.output` counts all output tokens for the thread so far. A usage update alone does not end a wait. The next reply includes the latest counts, even on timeout.
+- `ended` is null until the bridge records a turn end. It then holds the most recently recorded turn’s `origin`, `status` (`completed`, `failed` or `interrupted`) and `final` (the answer or failure text). A newer turn can be active at the same time. If the bridge loses track of an active turn and cannot find it in the recovered history, it clears both `active_turn_id` and `ended`.
+- `lines` contains all retained activity, or only lines after `--after CURSOR`. The bridge keeps the last 200 lines per hosted thread in memory. The opaque `cursor` marks the returned state and the end of the returned lines. `gap` is true if the supplied cursor predates the retained lines or comes from before a bridge restart or a stop and resume.
+- `--wait SECONDS` defaults to 0. The call returns immediately for new lines, a gap or a change in `status`, `pending`, `active_turn_id` or `ended` since the supplied cursor. Otherwise it waits up to that many seconds for a change. A timeout returns the current state with empty `lines`.
+
+### Activity lines
+
+Each line has at most 300 characters, or 2,000 for commentary. Control characters (C0, DEL and C1, including newlines and escapes) become spaces.
+
+| Item | At start | At completion |
+|---|---|---|
+| Command | First action only, as `read NAME`, `list PATH`, `search QUERY in PATH` or `$ EXECUTABLE` | No line for exit code 0. A nonzero exit code gives `✗ exit CODE`. With no exit code, `✗ STATUS`, including `✗ declined` |
+| Agent message | — | Message text unless tagged `final_answer`. The answer is in `ended.final`. |
+| Reasoning | `thinking` | Summary strings joined by spaces if any is nonempty |
+| File change | `edit` and the comma-separated file names without directories | — |
+| MCP tool | `tool SERVER.TOOL` | — |
+| Web search | — | `search QUERY` |
+| Agent collaboration | `sub-agent TOOL` | — |
+| User message or sub-agent activity | — | — |
+| Other | Item type | — |
+
+When a list action has no path, the line uses the name of the command’s working directory or just `list` if that too is unknown. A search omits the query or the `in PATH` part when the corresponding field is missing.
+
+The executable is the base name of a simple first command word. Assignments and ambiguous words give only `$`. Shell operators and redirections are omitted. For `bash`, `sh` or `zsh` with `-lc` or `-c` and one quoted command, it comes from the command inside the quotes. For example, `/bin/bash -lc 'touch ~/x'` gives `$ touch`.
+
+The bridge omits the rest of the command, command output, tool arguments and results, diffs, search results, reasoning content and tokens from activity lines. Commentary and summaries can still mention sensitive information.
 
 ## Trust model
 

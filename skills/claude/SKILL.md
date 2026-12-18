@@ -13,6 +13,8 @@ Run `codex login status` and `antiphon status`. When the second, or a turn, repo
 
 ## Delegate
 
+Where the host session routes Agent-tool calls to Codex by itself, delegate with the Agent tool and use this section only when such a call is refused with an `antiphon start` command.
+
 ```
 antiphon start -C <dir> -n <name>      # add --read-only for review or analysis, --worktree for its own git worktree
 ```
