@@ -211,7 +211,7 @@ On success, `--json` prints one object on stdout. Warnings go to stderr. Combini
 | Command | Fields |
 |---|---|
 | `start --json [-- PROMPT]` | `name`, `thread_id`, `cwd`, and only with a prompt, `turn_id`. The bridge returns the actual name and directory, including any name suffix and worktree path. |
-| `send TARGET --json -- TEXT` | The delivery reply. Direct delivery returns `kind` (`started` or `steered`), `turn_id`, `origin`, `thread_id`, `name`. A labelled peer message returns `kind` (`sent`), `name`, `msg_id`. |
+| `send TARGET --json -- TEXT` | Direct delivery returns `kind` (`started` or `steered`), `turn_id`, `origin`, `thread_id`, `name`. This includes labelled messages from a Codex caller to a thread without a peer socket. A message sent through a peer socket returns `kind` (`sent`), `name`, `msg_id`. |
 
 `origin` is the id of the turn that began the work. A message that joins running work keeps its origin. When the bridge carries on after a daemon restart, `turn_id` changes and `origin` stays the same.
 
